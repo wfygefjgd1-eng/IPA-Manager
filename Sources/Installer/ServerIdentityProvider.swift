@@ -27,7 +27,7 @@ final class ServerIdentityProvider {
         }
 
         let secIdentity = identity as! SecIdentity
-        let result = sec_identity_create_with_identity(secIdentity)
+        let result = sec_identity_create(secIdentity)
         guard let result else {
             throw AppError.certificateInvalid("创建 TLS 身份失败")
         }
