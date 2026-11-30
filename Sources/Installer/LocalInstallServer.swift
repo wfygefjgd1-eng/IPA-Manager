@@ -25,7 +25,7 @@ final class LocalInstallServer {
             self?.handleConnection(connection)
         }
 
-        listener.start(queue: ServerQueue.shared.queue)
+        listener.start(queue: ServerQueue.queue)
         Logger.info("本地安装服务器已启动: 127.0.0.1:\(port)")
         return URL(string: "https://127.0.0.1:\(port)")!
     }
@@ -54,7 +54,7 @@ final class LocalInstallServer {
 
     private func handleConnection(_ connection: NWConnection) {
         connections.append(connection)
-        connection.start(queue: ServerQueue.shared.queue)
+        connection.start(queue: ServerQueue.queue)
 
         connection.receive(minimumIncompleteLength: 1, maximumLength: 8192) { [weak self] data, _, isComplete, error in
             guard let self = self else { return }
@@ -128,11 +128,6 @@ final class LocalInstallServer {
     }
 }
 
-enum ServerQueue {
-    static let shared = ServerQueue()
-    let queue: DispatchQueue
-
-    init() {
-        queue = DispatchQueue(label: "com.ipamanager.server.queue", qos: .userInitiated)
-    }
+private enum ServerQueue {
+    static let queue = DispatchQueue(label: "com.ipamanager.server.queue", qos: .userInitiated)
 }

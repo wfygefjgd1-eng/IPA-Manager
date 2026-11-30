@@ -47,10 +47,10 @@ targets:
           - third-party/minizip/mztools.c
           - third-party/minizip/mztools.h
       - path: Vendor/zsign/ios
-      - path: Vendor/openssl/openssl.xcframework
-        type: framework
     dependencies:
       - package: ZIPFoundation
+      - framework: Vendor/openssl/openssl.xcframework
+        embed: false
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.ipamanager.app
