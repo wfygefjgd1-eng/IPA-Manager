@@ -27,20 +27,13 @@ struct DownloadsView: View {
                         Section {
                             ForEach(tasks) { task in
                                 downloadRow(task)
+                                    .deleteDisabled(isSelecting)
                                     .listRowInsets(EdgeInsets(top: 5, leading: 16, bottom: 5, trailing: 16))
                                     .listRowSeparator(.hidden)
                                     .listSectionSeparator(.hidden)
                                     .listRowBackground(Color.clear)
                             }
-                            .onDelete { offsets in
-                                // 与 AppsView 对齐：多选模式下滑动删除也走勾选集合路径，
-                                // 避免"删单行"与"删除选中 (N)"语义分裂、勾选残留死 id
-                                if isSelecting {
-                                    deleteSelectedTasks()
-                                } else {
-                                    deleteTasks(at: offsets)
-                                }
-                            }
+                            .onDelete(perform: deleteTasks)
                         } header: {
                             HStack {
                                 Text("下载任务")
@@ -631,7 +624,7 @@ struct DownloadsView: View {
     /// 长按 failed 任务 → 重新下载：先移除原失败任务，再以同一 URL 发起新下载。
     private func retryDownload(_ task: DownloadTask) {
         DownloadManager.shared.cancelDownload(id: task.id)
-        DownloadManager.shared.startDownload(urlString: task.url) { _ in
+        DownloadManager.shared.startDownload(urlString: task.url, referer: task.referer) { _ in
             refreshTasks()
         }
     }
@@ -656,6 +649,7 @@ struct DownloadsView: View {
 
     /// 滑动删除：取消并移除指定索引的下载任务。
     private func deleteTasks(at offsets: IndexSet) {
+        guard offsets.allSatisfy({ tasks.indices.contains($0) }) else { return }
         let ids = offsets.map { tasks[$0].id }
         for id in ids {
             DownloadManager.shared.cancelDownload(id: id)

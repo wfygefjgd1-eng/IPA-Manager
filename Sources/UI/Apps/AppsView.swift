@@ -42,18 +42,12 @@ struct AppsView: View {
                                 .cardStyle()
                             }
                             // 卡片之间的间隔：行上下各留 5pt，行与行即 10pt 空隙
+                            .deleteDisabled(isSelecting)
                             .listRowInsets(EdgeInsets(top: 5, leading: 16, bottom: 5, trailing: 16))
                             .listRowSeparator(.hidden)
                             .listRowBackground(Color.clear)
                         }
-                        .onDelete { offsets in
-                            if isSelecting {
-                                // 多选模式下滑动删除也走勾选集合路径，避免与选中态不一致
-                                deleteSelectedApps()
-                            } else {
-                                deleteApps(at: offsets)
-                            }
-                        }
+                        .onDelete(perform: deleteApps)
                     }
                     .listStyle(.plain)
                     // 刷新会经 makeInstalledAppInfo 重建全部 AppInfo（每个条目都拿到

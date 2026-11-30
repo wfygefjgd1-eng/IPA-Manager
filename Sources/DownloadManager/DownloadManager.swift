@@ -87,12 +87,11 @@ final class DownloadManager: NSObject {
         startDownload(urlString: urlString, referer: nil, completion: completion)
     }
 
-    /// 浏览器下载入口：可选携带 Referer（防盗链站点缺 Referer 会拒绝对接）。
-    /// 任务创建/持久化逻辑与旧版完全一致，仅把 downloadTask(with: URL)
-    /// 换成 downloadTask(with: URLRequest) 以便附加 Referer 头。
+    /// 浏览器入口可携带 Referer，重试和重建任务时复用。
     func startDownload(urlString: String, referer: String?, completion: @escaping (DownloadTask) -> Void) {
         var task = DownloadTask()
         task.url = urlString
+        task.referer = referer
 
         guard let url = URL(string: urlString),
               let scheme = url.scheme?.lowercased(),
@@ -106,13 +105,7 @@ final class DownloadManager: NSObject {
         task.fileName = Self.sanitizeFileName(url.lastPathComponent)
         task.status = .downloading
 
-        var request = URLRequest(url: url)
-        // 防盗链：请求携带来源页面 URL 作 Referer（浏览器入口传入当前页面地址）
-        if let referer = referer, !referer.isEmpty {
-            request.setValue(referer, forHTTPHeaderField: "Referer")
-        }
-
-        let sessionTask = session.downloadTask(with: request)
+        let sessionTask = makeDownloadTask(url: url, referer: task.referer)
         // O(1) 回调查找：把任务 id 写入 taskDescription，避免进度回调线性扫描 tasks
         sessionTask.taskDescription = task.id.uuidString
         taskModels[task.id] = task
@@ -120,6 +113,14 @@ final class DownloadManager: NSObject {
         sessionTask.resume()
         persistTasks()
         completion(task)
+    }
+
+    private func makeDownloadTask(url: URL, referer: String?) -> URLSessionDownloadTask {
+        var request = URLRequest(url: url)
+        if let referer, !referer.isEmpty {
+            request.setValue(referer, forHTTPHeaderField: "Referer")
+        }
+        return session.downloadTask(with: request)
     }
 
     func pauseDownload(id: UUID) {
@@ -330,7 +331,7 @@ final class DownloadManager: NSObject {
             resumedTaskIDs.insert(candidate.id)
         }
         if sessionTask == nil {
-            sessionTask = session.downloadTask(with: url)
+            sessionTask = makeDownloadTask(url: url, referer: candidate.referer)
             candidate.receivedBytes = 0
             candidate.totalBytes = 0
             resumedTaskIDs.remove(candidate.id)
@@ -484,7 +485,7 @@ final class DownloadManager: NSObject {
         retrying.resumeData = nil
         sizePersistedTasks.remove(id)
 
-        let sessionTask = session.downloadTask(with: url)
+        let sessionTask = makeDownloadTask(url: url, referer: retrying.referer)
         sessionTask.taskDescription = id.uuidString
         taskModels[id] = retrying
         tasks[id] = sessionTask

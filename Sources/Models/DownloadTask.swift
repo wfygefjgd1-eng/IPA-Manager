@@ -3,6 +3,7 @@ import Foundation
 struct DownloadTask: Identifiable, Codable, Hashable {
     var id: UUID = UUID()
     var url: String = ""
+    var referer: String?
     var fileName: String = ""
     var destinationPath: String = ""
     var totalBytes: Int64 = 0
@@ -47,7 +48,7 @@ struct DownloadTask: Identifiable, Codable, Hashable {
 
 extension DownloadTask {
     private enum CodingKeys: String, CodingKey {
-        case id, url, fileName, destinationPath, totalBytes, receivedBytes, createdAt
+        case id, url, referer, fileName, destinationPath, totalBytes, receivedBytes, createdAt
         case resumeData, retryCount, lastRetryDate, status, error, resolvedBundleID
     }
 
@@ -59,6 +60,7 @@ extension DownloadTask {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         id = try container.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
         url = try container.decodeIfPresent(String.self, forKey: .url) ?? ""
+        referer = try container.decodeIfPresent(String.self, forKey: .referer)
         fileName = try container.decodeIfPresent(String.self, forKey: .fileName) ?? ""
         destinationPath = try container.decodeIfPresent(String.self, forKey: .destinationPath) ?? ""
         totalBytes = try container.decodeIfPresent(Int64.self, forKey: .totalBytes) ?? 0
