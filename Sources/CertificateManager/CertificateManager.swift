@@ -111,10 +111,7 @@ final class CertificateManager {
             if let summary = SecCertificateCopySubjectSummary(cert) as String? {
                 info.commonName = summary
             }
-            let (start, expire) = parseValidity(for: cert)
-            info.startDate = start
-            info.expireDate = expire
-            info = parseCertificateDetails(cert, into: info)
+            readCertificateDetails(cert, into: &info)
         }
 
         if !info.teamID.isEmpty {
@@ -124,120 +121,53 @@ final class CertificateManager {
         return info
     }
 
-    private func parseValidity(for certificate: SecCertificate) -> (start: Date?, expire: Date?) {
-        let data = SecCertificateCopyData(certificate) as Data
-        return Self.parseCertificateValidityDER(data)
+    private func readCertificateDetails(_ certificate: SecCertificate, into info: inout CertificateInfo) {
+        var certificateDER = DERParser(data: SecCertificateCopyData(certificate) as Data)
+        guard var outer = certificateDER.readConstructed(tag: 0x30),
+              var fields = outer.readConstructed(tag: 0x30) else { return }
+
+        if fields.peekTag() == 0xA0 { _ = fields.readElement() }
+        guard fields.readElement()?.tag == 0x02, // serial number
+              fields.readElement()?.tag == 0x30, // signature algorithm
+              fields.readElement()?.tag == 0x30, // issuer
+              var validity = fields.readConstructed(tag: 0x30) else { return }
+        info.startDate = Self.parseDERTime(validity.readElement())
+        info.expireDate = Self.parseDERTime(validity.readElement())
+
+        guard var subject = fields.readConstructed(tag: 0x30) else { return }
+        while var attributes = subject.readConstructed(tag: 0x31) {
+            while var attribute = attributes.readConstructed(tag: 0x30) {
+                guard let oid = attribute.readElement(), oid.tag == 0x06,
+                      let name = attribute.readElement(), [0x0C, 0x13, 0x16].contains(name.tag),
+                      let value = String(data: name.value, encoding: .utf8) else { continue }
+                switch Array(oid.value) {
+                case [0x55, 0x04, 0x0B]: info.teamID = value
+                case [0x55, 0x04, 0x0A]: info.organization = value
+                case [0x55, 0x04, 0x03] where info.commonName.isEmpty: info.commonName = value
+                default: break
+                }
+            }
+        }
     }
 
-    private static func parseCertificateValidityDER(_ data: Data) -> (start: Date?, expire: Date?) {
-        var parser = DERParser(data: data)
-        guard let tbs = parser.readSequence(),
-              let tbsParser = DERParser(data: tbs) else { return (nil, nil) }
-
-        var inner = tbsParser
-        if inner.peekTag() == 0xA0 { _ = inner.readElement() }
-
-        guard let serial = inner.readElement() else { return (nil, nil) }
-        guard serial.first == 0x02 else { return (nil, nil) }
-
-        guard let sig = inner.readElement() else { return (nil, nil) }
-        guard let issuer = inner.readElement() else { return (nil, nil) }
-
-        guard let validity = inner.readElement(),
-              validity.first == 0x30 else { return (nil, nil) }
-
-        let validityPayload = Array(validity.dropFirst(2))
-        guard let notBefore = parseDERTime(validityPayload) else { return (nil, nil) }
-        let notAfterPayload = skipDERElement(validityPayload)
-        guard let notAfter = parseDERTime(notAfterPayload) else { return (nil, nil) }
-
-        return (notBefore, notAfter)
-    }
-
-    private static func parseDERTime(_ data: [UInt8]) -> Date? {
-        guard !data.isEmpty else { return nil }
-        let tag = data[0]
-        guard tag == 0x17 || tag == 0x18 else { return nil }
-        guard data.count >= 2 else { return nil }
-        let length = Int(data[1])
-        guard data.count >= 2 + length else { return nil }
-        guard let timeString = String(bytes: data[2..<(2 + length)], encoding: .ascii) else { return nil }
-
+    private static func parseDERTime(_ element: DERParser.Element?) -> Date? {
+        guard let element, let time = String(data: element.value, encoding: .ascii),
+              time.hasSuffix("Z") else { return nil }
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
 
-        if tag == 0x17 {
-            formatter.dateFormat = "yyMMddHHmmss'Z'"
-            formatter.timeZone = TimeZone(identifier: "UTC")
-            return formatter.date(from: timeString)
-        } else {
-            guard timeString.hasSuffix("Z") else { return nil }
-            let base = String(timeString.dropLast())
-            if base.contains(".") {
-                formatter.dateFormat = "yyyyMMddHHmmss.SSS"
-            } else {
-                formatter.dateFormat = "yyyyMMddHHmmss"
-            }
-            formatter.timeZone = TimeZone(identifier: "UTC")
-            return formatter.date(from: base)
+        switch element.tag {
+        case 0x17:
+            guard time.count == 13, let year = Int(time.prefix(2)) else { return nil }
+            formatter.dateFormat = "yyyyMMddHHmmss'Z'"
+            return formatter.date(from: (year >= 50 ? "19" : "20") + time)
+        case 0x18:
+            formatter.dateFormat = time.contains(".") ? "yyyyMMddHHmmss.SSS'Z'" : "yyyyMMddHHmmss'Z'"
+            return formatter.date(from: time)
+        default:
+            return nil
         }
-    }
-
-    private static func skipDERElement(_ data: [UInt8]) -> [UInt8] {
-        guard !data.isEmpty else { return [] }
-        let tag = data[0]
-        _ = tag
-        guard data.count >= 2 else { return [] }
-        let lengthByte = data[1]
-        if lengthByte < 0x80 {
-            let total = 2 + Int(lengthByte)
-            guard data.count >= total else { return [] }
-            return Array(data[total...])
-        } else {
-            let numBytes = Int(lengthByte & 0x7F)
-            guard data.count >= 2 + numBytes else { return [] }
-            var length: Int = 0
-            for i in 0..<numBytes {
-                length = (length << 8) | Int(data[2 + i])
-            }
-            let total = 2 + numBytes + length
-            guard data.count >= total else { return [] }
-            return Array(data[total...])
-        }
-    }
-
-    private func parseCertificateDetails(_ certificate: SecCertificate, into info: CertificateInfo) -> CertificateInfo {
-        var updated = info
-
-        if let values = SecCertificateCopyValues(certificate, nil, nil) as? [CFString: Any] {
-            if let subject = values[kSecOIDX509V3SubjectName as CFString] as? [[String: Any]] {
-                updated = extractSubjectInfo(subject, into: updated)
-            }
-        }
-
-        return updated
-    }
-
-    private func extractSubjectInfo(_ values: [[String: Any]], into info: CertificateInfo) -> CertificateInfo {
-        var updated = info
-        for entry in values {
-            guard let label = entry["label"] as? String else { continue }
-            let value = entry["value"] as? String ?? ""
-
-            switch label {
-            case "1.2.840.113549.1.9.1": break
-            case "2.16.840.1.113730.1.1":
-                updated.organization = value
-            case "OU":
-                updated.teamID = value
-            case "CN":
-                if updated.commonName.isEmpty {
-                    updated.commonName = value
-                }
-            default: break
-            }
-        }
-        return updated
     }
 
     private func storePrivateKey(from url: URL, password: String, identifier: String?, passwordIdentifier: String?) {
@@ -287,50 +217,42 @@ final class CertificateManager {
 }
 
 private struct DERParser {
+    typealias Element = (tag: UInt8, value: Data)
+
     let data: Data
-    var index = 0
+    private var index = 0
 
     init(data: Data) {
         self.data = data
     }
 
-    mutating func peekTag() -> UInt8? {
-        guard index < data.count else { return nil }
-        return data[index]
+    func peekTag() -> UInt8? {
+        index < data.count ? data[index] : nil
     }
 
-    mutating func readElement() -> Data? {
-        guard index < data.count else { return nil }
-        let tag = data[index]
-        index += 1
-        guard index < data.count else { return nil }
-        let lengthByte = data[index]
-        index += 1
-        var length: Int
-        if lengthByte < 0x80 {
-            length = Int(lengthByte)
-        } else {
-            let numBytes = Int(lengthByte & 0x7F)
-            guard index + numBytes <= data.count else { return nil }
+    mutating func readElement() -> Element? {
+        guard let tag = peekTag(), data.count - index >= 2 else { return nil }
+        let lengthByte = data[index + 1]
+        index += 2
+        var length = Int(lengthByte)
+        if lengthByte >= 0x80 {
+            let lengthBytes = Int(lengthByte & 0x7F)
+            guard (1..<MemoryLayout<Int>.size).contains(lengthBytes),
+                  lengthBytes <= data.count - index else { return nil }
             length = 0
-            for _ in 0..<numBytes {
+            for _ in 0..<lengthBytes {
                 length = (length << 8) | Int(data[index])
                 index += 1
             }
         }
-        guard index + length <= data.count else { return nil }
-        let element = data.subdata(in: index..<(index + length))
+        guard length <= data.count - index else { return nil }
+        let value = data.subdata(in: index..<(index + length))
         index += length
-        var result = Data([tag])
-        result.append(lengthByte)
-        result.append(element)
-        return result
+        return (tag, value)
     }
 
-    mutating func readSequence() -> Data? {
-        guard let element = readElement() else { return nil }
-        guard element.first == 0x30 else { return nil }
-        let tagLength = 2
-        return element.subdata(in: tagLength..<element.count)
+    mutating func readConstructed(tag: UInt8) -> DERParser? {
+        guard peekTag() == tag, let element = readElement() else { return nil }
+        return DERParser(data: element.value)
     }
 }
