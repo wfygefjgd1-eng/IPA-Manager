@@ -14,6 +14,7 @@ final class SigningEngine: SigningEngineProtocol {
 
     private let fileManager = AppFileManager.shared
     private let certManager = CertificateManager.shared
+    private let signingLock = NSLock()
 
     func sign(
         sourcePath: String,
@@ -21,6 +22,9 @@ final class SigningEngine: SigningEngineProtocol {
         profile: ProvisioningInfo,
         progress: @escaping (Double) -> Void
     ) throws -> String {
+        signingLock.lock()
+        defer { signingLock.unlock() }
+
         progress(0.0)
         Logger.info("开始签名: \(sourcePath)")
 
@@ -52,16 +56,20 @@ final class SigningEngine: SigningEngineProtocol {
                             options.zipLevel = -1
                             options.force = 1
                             options.enableDocuments = 1
-                            options.progressCallback = { percent, message in
-                                DispatchQueue.main.async {
-                                    progress(Double(percent) / 100.0)
+                            options.progressCallback = { context, percent, message in
+                                if let context {
+                                    let callback = context.assumingMemoryBound(to: ((Double) -> Void).self)
+                                    callback.pointee(Double(percent) / 100.0)
                                 }
-                                if let message = message {
-                                    let text = String(cString: message)
-                                    Logger.debug("zsign: \(text)")
+                                if let message {
+                                    Logger.debug("zsign: \(String(cString: message))")
                                 }
                             }
-                            return zsign_sign(&options)
+                            // zsign_sign invokes the callback synchronously.
+                            return withUnsafePointer(to: progress) { context in
+                                options.progressContext = UnsafeMutableRawPointer(mutating: context)
+                                return zsign_sign(&options)
+                            }
                         }
                     }
                 }
@@ -73,7 +81,6 @@ final class SigningEngine: SigningEngineProtocol {
             throw AppError.signFailed(message)
         }
 
-        progress(1.0)
         Logger.info("签名完成: \(outputURL.path)")
         return outputURL.path
     }

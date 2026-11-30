@@ -45,7 +45,8 @@ int zsign_sign(const ZSignOptions* options) {
         return -1;
     }
 
-    if (!ZFile::IsFolder(ZFile::GetTempFolder().c_str())) {
+    const char* tempFolder = ZFile::GetTempFolder();
+    if (!ZFile::IsFolder(tempFolder)) {
         g_lastError = "Invalid temp folder";
         return -1;
     }
@@ -67,10 +68,10 @@ int zsign_sign(const ZSignOptions* options) {
     }
 
     std::string strTempFolder = ZFile::GetRealPathV("%s/zsign_folder_%llu",
-        ZFile::GetTempFolder().c_str(), ZUtil::GetMicroSecond());
+        tempFolder, ZUtil::GetMicroSecond());
 
     if (options->progressCallback) {
-        options->progressCallback(5, "正在解压 IPA...");
+        options->progressCallback(options->progressContext, 5, "正在解压 IPA...");
     }
 
     if (!Zip::Extract(strInputPath.c_str(), strTempFolder.c_str())) {
@@ -81,7 +82,7 @@ int zsign_sign(const ZSignOptions* options) {
 
     // 3. Sign the app bundle folder
     if (options->progressCallback) {
-        options->progressCallback(20, "正在签名主程序...");
+        options->progressCallback(options->progressContext, 20, "正在签名主程序...");
     }
 
     ZBundle bundle;
@@ -100,7 +101,7 @@ int zsign_sign(const ZSignOptions* options) {
 
     // 4. Repackage to IPA
     if (options->progressCallback) {
-        options->progressCallback(85, "正在重新打包...");
+        options->progressCallback(options->progressContext, 85, "正在重新打包...");
     }
 
     size_t pos = bundle.m_strAppFolder.rfind("Payload");
@@ -121,7 +122,7 @@ int zsign_sign(const ZSignOptions* options) {
     ZFile::RemoveFolder(strTempFolder.c_str());
 
     if (options->progressCallback) {
-        options->progressCallback(100, "签名完成");
+        options->progressCallback(options->progressContext, 100, "签名完成");
     }
 
     return 0;

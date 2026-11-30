@@ -62,7 +62,7 @@ struct DownloadsView: View {
                 VStack(alignment: .leading) {
                     Text(task.fileName.isEmpty ? "未知文件" : task.fileName)
                         .font(.headline)
-                    Text(task.statusDescription)
+                    Text(task.error ?? task.statusDescription)
                         .font(.caption)
                         .foregroundColor(statusColor(task.status))
                 }

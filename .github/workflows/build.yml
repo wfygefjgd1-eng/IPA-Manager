@@ -2,21 +2,21 @@ name: iOS Build
 
 on:
   push:
-    branches: [main]
+    branches: [master]
+    tags: ['v*']
   pull_request:
-    branches: [main]
+    branches: [master]
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   build:
-    runs-on: macos-14
+    runs-on: macos-15-intel
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-
-      - name: Select Xcode
-        run: |
-          sudo xcode-select --switch /Applications/Xcode_15.2.app || sudo xcode-select --switch /Applications/Xcode_15.1.app || echo "Using default Xcode"
 
       - name: Verify Xcode
         run: xcodebuild -version
@@ -26,24 +26,25 @@ jobs:
 
       - name: Build OpenSSL for iOS
         run: |
-          curl -L -o /tmp/openssl.tar.gz https://github.com/openssl/openssl/releases/download/openssl-3.3.2/openssl-3.3.2.tar.gz
+          curl --fail --location --retry 3 -o /tmp/openssl.tar.gz https://github.com/openssl/openssl/releases/download/openssl-3.3.2/openssl-3.3.2.tar.gz
+          echo '2e8a40b01979afe8be0bbfb3de5dc1c6709fedb46d6c89c10da114ab5fc3d281  /tmp/openssl.tar.gz' | shasum -a 256 -c -
           cd /tmp
           tar -xzf openssl.tar.gz
           cd openssl-3.3.2
 
           # Build for device (arm64)
-          ./Configure ios64-cross --prefix=/tmp/openssl-out/device --openssldir=/tmp/openssl-out/device no-shared no-tests
+          ./Configure ios64-xcrun --prefix=/tmp/openssl-out/device --openssldir=/tmp/openssl-out/device no-shared no-tests -mios-version-min=16.0
           make -j4
           make install_sw
 
           # Build for simulator (arm64 + x86_64)
-          make distclean 2>/dev/null || true
-          ./Configure ios-sim-cross-arm64 --prefix=/tmp/openssl-out/sim-arm64 --openssldir=/tmp/openssl-out/sim-arm64 no-shared no-tests
+          make distclean
+          ./Configure iossimulator-arm64-xcrun --prefix=/tmp/openssl-out/sim-arm64 --openssldir=/tmp/openssl-out/sim-arm64 no-shared no-tests -mios-simulator-version-min=16.0
           make -j4
           make install_sw
 
-          make distclean 2>/dev/null || true
-          ./Configure ios-sim-cross-x86_64 --prefix=/tmp/openssl-out/sim-x86_64 --openssldir=/tmp/openssl-out/sim-x86_64 no-shared no-tests
+          make distclean
+          ./Configure iossimulator-x86_64-xcrun --prefix=/tmp/openssl-out/sim-x86_64 --openssldir=/tmp/openssl-out/sim-x86_64 no-shared no-tests -mios-simulator-version-min=16.0
           make -j4
           make install_sw
 
@@ -54,7 +55,7 @@ jobs:
           libtool -static -o /tmp/openssl-out/libcrypto-device.a /tmp/openssl-out/device/lib/libcrypto.a /tmp/openssl-out/device/lib/libssl.a
           libtool -static -o /tmp/openssl-out/libcrypto-sim-arm64.a /tmp/openssl-out/sim-arm64/lib/libcrypto.a /tmp/openssl-out/sim-arm64/lib/libssl.a
           libtool -static -o /tmp/openssl-out/libcrypto-sim-x86_64.a /tmp/openssl-out/sim-x86_64/lib/libcrypto.a /tmp/openssl-out/sim-x86_64/lib/libssl.a
-          libtool -static -o /tmp/openssl-out/libcrypto-sim.a /tmp/openssl-out/libcrypto-sim-arm64.a /tmp/openssl-out/libcrypto-sim-x86_64.a
+          lipo -create -output /tmp/openssl-out/libcrypto-sim.a /tmp/openssl-out/libcrypto-sim-arm64.a /tmp/openssl-out/libcrypto-sim-x86_64.a
 
           xcodebuild -create-xcframework \
             -library /tmp/openssl-out/libcrypto-device.a -headers "$GITHUB_WORKSPACE/Vendor/openssl/include" \
@@ -84,8 +85,14 @@ jobs:
             -derivedDataPath build/device \
             CODE_SIGNING_ALLOWED=NO \
             build
-          mkdir -p build/artifacts
-          ditto -c -k --keepParent "build/device/Build/Products/Release-iphoneos/IPA Manager.app" "build/artifacts/IPA-Manager-unsigned.ipa"
+          mkdir -p build/artifacts build/package/Payload
+          ditto "build/device/Build/Products/Release-iphoneos/IPA Manager.app" "build/package/Payload/IPA Manager.app"
+          ditto -c -k --keepParent build/package/Payload build/artifacts/IPA-Manager-unsigned.ipa
+          unzip -Z1 build/artifacts/IPA-Manager-unsigned.ipa | grep -Fx 'Payload/IPA Manager.app/Info.plist'
+          (
+            cd build/artifacts
+            shasum -a 256 IPA-Manager-unsigned.ipa > IPA-Manager-unsigned.ipa.sha256
+          )
 
       - name: Upload Build Artifacts
         uses: actions/upload-artifact@v4
@@ -93,4 +100,28 @@ jobs:
           name: IPA-Manager-Build
           path: |
             build/artifacts
-          if-no-files-found: warn
+          if-no-files-found: error
+
+  release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: IPA-Manager-Build
+          path: artifacts
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$RELEASE_TAG" \
+            artifacts/IPA-Manager-unsigned.ipa \
+            artifacts/IPA-Manager-unsigned.ipa.sha256 \
+            --verify-tag --title "IPA Manager $RELEASE_TAG" \
+            --notes "此版本提供未签名的 IPA 与 SHA-256 校验文件。安装前需要签名。"

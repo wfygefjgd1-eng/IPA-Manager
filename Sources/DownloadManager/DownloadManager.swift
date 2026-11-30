@@ -19,16 +19,23 @@ final class DownloadManager: NSObject {
     func startDownload(urlString: String, completion: @escaping (DownloadTask) -> Void) {
         var task = DownloadTask()
         task.url = urlString
-        task.fileName = URL(string: urlString)?.lastPathComponent ?? "download"
         task.status = .downloading
 
-        guard let url = URL(string: urlString) else {
+        guard let url = URL(string: urlString),
+              let scheme = url.scheme?.lowercased(),
+              ["http", "https"].contains(scheme),
+              let host = url.host, !host.isEmpty else {
             task.status = .failed
             task.error = "无效 URL"
+            taskModels[task.id] = task
             completion(task)
             return
         }
 
+        let fileName = url.lastPathComponent
+        task.fileName = fileName.isEmpty || fileName == "." || fileName == ".." || fileName.contains("/")
+            ? "download"
+            : fileName
         let sessionTask = session.downloadTask(with: url)
         taskModels[task.id] = task
         tasks[task.id] = sessionTask
@@ -77,21 +84,33 @@ extension DownloadManager: URLSessionDownloadDelegate {
     ) {
         guard let id = tasks.first(where: { $0.value == downloadTask })?.key else { return }
 
-        var model = taskModels[id]
-        let destination = AppFileManager.shared.directoryURL(.downloads)
-            .appendingPathComponent(model?.fileName ?? "download")
+        guard var model = taskModels[id] else { return }
+        defer {
+            tasks.removeValue(forKey: id)
+            taskModels[id] = model
+        }
+
+        guard let response = downloadTask.response as? HTTPURLResponse else {
+            model.status = .failed
+            model.error = "无效的 HTTP 响应"
+            return
+        }
+        guard (200..<300).contains(response.statusCode) else {
+            model.status = .failed
+            model.error = "下载失败 (HTTP \(response.statusCode))"
+            return
+        }
+
+        let destination = AppFileManager.shared.fileURL(in: .downloads, name: model.fileName)
 
         do {
             try AppFileManager.shared.moveItem(from: location, to: destination)
-            model?.status = .completed
+            model.status = .completed
             onDownloadComplete?(destination)
         } catch {
-            model?.status = .failed
-            model?.error = error.localizedDescription
+            model.status = .failed
+            model.error = error.localizedDescription
         }
-
-        tasks.removeValue(forKey: id)
-        taskModels[id] = model
     }
 
     func urlSession(
