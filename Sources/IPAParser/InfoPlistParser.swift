@@ -2,10 +2,9 @@ import Foundation
 
 protocol InfoPlistParsing {
     func parse(at url: URL) throws -> AppInfo
-    func extractIcon(from plistURL: URL, appURL: URL) throws -> String?
 }
 
-final class InfoPlistParser {
+final class InfoPlistParser: InfoPlistParsing {
     func parse(at url: URL) throws -> AppInfo {
         guard let data = try? Data(contentsOf: url) else {
             throw AppError.operationFailed("无法读取 Info.plist")
@@ -27,15 +26,11 @@ final class InfoPlistParser {
         info.build = plist["CFBundleVersion"] as? String ?? ""
         info.minimumOSVersion = plist["MinimumOSVersion"] as? String
 
+        info.iconPath = extractIcon(from: plist, appURL: url.deletingLastPathComponent())
         return info
     }
 
-    func extractIcon(from plistURL: URL, appURL: URL) throws -> String? {
-        guard let data = try? Data(contentsOf: plistURL) else { return nil }
-        guard let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any] else {
-            return nil
-        }
-
+    private func extractIcon(from plist: [String: Any], appURL: URL) -> String? {
         if let iconsDict = plist["CFBundleIcons"] as? [String: Any],
            let primaryIcon = iconsDict["CFBundlePrimaryIcon"] as? [String: Any],
            let files = primaryIcon["CFBundleIconFiles"] as? [String],

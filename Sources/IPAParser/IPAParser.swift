@@ -45,7 +45,6 @@ final class IPAParser {
         var info = try infoParser.parse(at: package.infoPlistURL)
         info.path = package.appURL.path
         info.size = AppFileManager.shared.fileSize(at: fileURL)
-        info.iconPath = try? infoParser.extractIcon(from: package.infoPlistURL, appURL: package.appURL)
         return info
     }
 
