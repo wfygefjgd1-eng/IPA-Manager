@@ -7,18 +7,25 @@ final class AppState: ObservableObject {
     @Published var certificates: [CertificateInfo] = []
     @Published var profiles: [ProvisioningInfo] = []
     @Published var signingTasks: [SigningTask] = []
-    @Published var downloadTasks: [DownloadTask] = []
 
     @Published var selectedCertificate: CertificateInfo?
     @Published var selectedProfile: ProvisioningInfo?
 
     private let fileManager = AppFileManager.shared
     private let store = UserDefaultsStore()
-    private let parser = IPAParser()
+    private let library = AppLibrary()
+    private let libraryQueue = DispatchQueue(label: "com.ipamanager.library", qos: .userInitiated)
 
     init() {
         loadPersistedState()
-        refreshInstalledApps()
+        libraryQueue.async {
+            let imported = self.library.load(.ipa)
+            let signed = self.library.load(.signed)
+            DispatchQueue.main.async {
+                self.importedApps = imported
+                self.installedApps = signed
+            }
+        }
         DownloadManager.shared.onDownloadComplete = { [weak self] url in
             self?.handleDownloadedFile(at: url)
         }
@@ -39,35 +46,20 @@ final class AppState: ObservableObject {
 
     func importFile(from url: URL, completion: @escaping (Result<AppInfo, Error>) -> Void) {
         let accessed = url.startAccessingSecurityScopedResource()
-        defer {
-            if accessed {
-                url.stopAccessingSecurityScopedResource()
-            }
-        }
-
-        let destination = fileManager.directoryURL(.ipa).appendingPathComponent(url.lastPathComponent)
-        do {
-            try fileManager.copyItem(from: url, to: destination)
-        } catch {
-            completion(.failure(error))
-            return
-        }
-
-        DispatchQueue.global(qos: .userInitiated).async {
-            do {
-                var app = try self.parser.parseAppInfo(fileURL: destination)
-                app.path = destination.path
-                DispatchQueue.main.async {
-                    if let index = self.importedApps.firstIndex(where: { $0.bundleID == app.bundleID }) {
+        libraryQueue.async {
+            defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+            let result = Result { try self.library.importFile(url) }
+            DispatchQueue.main.async {
+                if case .success(var app) = result {
+                    if let index = self.importedApps.firstIndex(where: { $0.path == app.path }) {
+                        app.id = self.importedApps[index].id
                         self.importedApps[index] = app
                     } else {
                         self.importedApps.append(app)
                     }
                     completion(.success(app))
-                }
-            } catch {
-                DispatchQueue.main.async {
-                    completion(.failure(error))
+                } else {
+                    completion(result)
                 }
             }
         }
@@ -77,7 +69,8 @@ final class AppState: ObservableObject {
         _ app: AppInfo,
         certificate: CertificateInfo,
         profile: ProvisioningInfo,
-        progress: @escaping (Double) -> Void
+        progress: @escaping (Double) -> Void,
+        completion: @escaping (Result<Void, Error>) -> Void
     ) {
         var task = SigningTask()
         task.sourceFile = app.path
@@ -115,9 +108,15 @@ final class AppState: ObservableObject {
                         self.signingTasks[index].status = .success
                         self.signingTasks[index].progress = 1.0
                         self.signingTasks[index].outputPath = signedPath
-                        self.refreshInstalledApps()
+                        var signed = app
+                        signed.id = UUID()
+                        signed.path = signedPath
+                        signed.isSigned = true
+                        signed.size = self.fileManager.fileSize(at: URL(fileURLWithPath: signedPath))
+                        self.installedApps.append(signed)
                     }
                     self.saveState()
+                    completion(.success(()))
                 }
             } catch {
                 DispatchQueue.main.async {
@@ -126,34 +125,29 @@ final class AppState: ObservableObject {
                         self.signingTasks[index].error = error.localizedDescription
                     }
                     self.saveState()
+                    completion(.failure(error))
                 }
             }
         }
     }
 
-    func installApp(_ app: AppInfo, certificate: CertificateInfo) throws {
+    func installApp(_ app: AppInfo, certificate: CertificateInfo) async throws {
         guard app.isSigned else {
             throw AppError.installFailed("应用尚未签名")
         }
-        try Installer.shared.install(ipaPath: app.path, certificate: certificate)
+        try await Installer.shared.install(app: app, certificate: certificate)
     }
 
     func loadPersistedState() {
         certificates = store.loadCertificates()
         profiles = store.loadProfiles()
-        signingTasks = store.loadSigningTasks()
-        downloadTasks = store.loadDownloadTasks()
-    }
-
-    func refreshInstalledApps() {
-        let signedURLs = fileManager.contents(of: .signed)
-        installedApps = signedURLs.map { url in
-            var app = AppInfo()
-            app.name = url.deletingPathExtension().lastPathComponent
-            app.path = url.path
-            app.size = fileManager.fileSize(at: url)
-            app.isSigned = true
-            return app
+        signingTasks = store.loadSigningTasks().map { saved in
+            var task = saved
+            if task.status == .queued || task.status == .processing {
+                task.status = .failed
+                task.error = "上次签名已中断"
+            }
+            return task
         }
     }
 
@@ -161,7 +155,6 @@ final class AppState: ObservableObject {
         store.saveCertificates(certificates)
         store.saveProfiles(profiles)
         store.saveSigningTasks(signingTasks)
-        store.saveDownloadTasks(downloadTasks)
     }
 
     func addCertificate(_ certificate: CertificateInfo) {
@@ -190,9 +183,12 @@ final class AppState: ObservableObject {
         saveState()
     }
 
-    func removeSignedApp(_ app: AppInfo) {
-        let url = URL(fileURLWithPath: app.path)
-        try? fileManager.deleteItem(at: url)
-        refreshInstalledApps()
+    func removeApp(_ app: AppInfo) throws {
+        try fileManager.deleteItem(at: URL(fileURLWithPath: app.path))
+        if app.isSigned {
+            installedApps.removeAll { $0.id == app.id }
+        } else {
+            importedApps.removeAll { $0.id == app.id }
+        }
     }
 }

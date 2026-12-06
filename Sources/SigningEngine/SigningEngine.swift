@@ -37,13 +37,15 @@ final class SigningEngine: SigningEngineProtocol {
             try? fileManager.deleteItem(at: p12URL)
         }
 
-        let outputURL = fileManager.directoryURL(.signed)
-            .appendingPathComponent("\(URL(fileURLWithPath: sourcePath).deletingPathExtension().lastPathComponent)-signed.ipa")
+        let name = URL(fileURLWithPath: sourcePath).deletingPathExtension().lastPathComponent + "-signed.ipa"
+        let outputURL = fileManager.availableURL(in: .signed, name: name)
+        let staging = fileManager.fileURL(in: .signed, name: ".\(UUID().uuidString).ipa")
+        defer { try? fileManager.deleteItem(at: staging) }
 
         let certPassword = certManager.readPassword(for: certificate) ?? ""
 
         let result: Int32 = sourcePath.withCString { inputCStr in
-            outputURL.path.withCString { outputCStr in
+            staging.path.withCString { outputCStr in
                 p12URL.path.withCString { p12CStr in
                     profile.path.withCString { provCStr in
                         certPassword.withCString { pwdCStr in
@@ -81,6 +83,7 @@ final class SigningEngine: SigningEngineProtocol {
             throw AppError.signFailed(message)
         }
 
+        try FileManager.default.moveItem(at: staging, to: outputURL)
         Logger.info("签名完成: \(outputURL.path)")
         return outputURL.path
     }

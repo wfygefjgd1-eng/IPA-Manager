@@ -2,8 +2,11 @@ import SwiftUI
 
 struct DownloadsView: View {
     @State private var showBrowser = false
-    @State private var tasks: [DownloadTask] = []
-    @State private var timer: Timer?
+    @ObservedObject private var manager = DownloadManager.shared
+
+    private var tasks: [DownloadTask] {
+        manager.taskModels.values.sorted { $0.createdAt > $1.createdAt }
+    }
 
     var body: some View {
         NavigationView {
@@ -31,13 +34,7 @@ struct DownloadsView: View {
             .sheet(isPresented: $showBrowser) {
                 BrowserView()
             }
-            .onAppear {
-                refreshTasks()
-                startTimer()
-            }
-            .onDisappear {
-                stopTimer()
-            }
+
         }
     }
 
@@ -76,17 +73,18 @@ struct DownloadsView: View {
                 .disabled(task.status != .downloading && task.status != .paused)
             }
 
-            ProgressView(value: task.progress)
-                .progressViewStyle(.linear)
+            if task.totalBytes > 0 || task.status == .completed {
+                ProgressView(value: task.progress)
+            } else if task.status == .downloading {
+                ProgressView()
+            }
 
             HStack {
-                Text("\(ByteCountFormatter.string(fromByteCount: task.receivedBytes, countStyle: .file)) / \(ByteCountFormatter.string(fromByteCount: task.totalBytes, countStyle: .file))")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
+                Text(ByteCountFormatter.string(fromByteCount: task.receivedBytes, countStyle: .file))
                 Spacer()
-                Text(String(format: "%.0f%%", task.progress * 100))
-                    .font(.caption)
-                    .foregroundColor(.secondary)
+                if task.totalBytes > 0 {
+                    Text(String(format: "%.0f%%", task.progress * 100))
+                }
             }
         }
         .padding(.vertical, 4)
@@ -109,18 +107,4 @@ struct DownloadsView: View {
         }
     }
 
-    private func refreshTasks() {
-        tasks = DownloadManager.shared.snapshotTasks()
-    }
-
-    private func startTimer() {
-        timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { _ in
-            refreshTasks()
-        }
-    }
-
-    private func stopTimer() {
-        timer?.invalidate()
-        timer = nil
-    }
 }

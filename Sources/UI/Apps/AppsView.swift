@@ -7,19 +7,16 @@ struct AppsView: View {
     var body: some View {
         NavigationView {
             Group {
-                if appState.installedApps.isEmpty {
+                if appState.installedApps.isEmpty && appState.importedApps.isEmpty {
                     emptyView
                 } else {
-                    List(appState.installedApps) { app in
-                        Button {
-                            selectedApp = app
-                        } label: {
-                            appRow(app)
-                        }
+                    List {
+                        appSection("已导入", apps: appState.importedApps)
+                        appSection("已签名", apps: appState.installedApps)
                     }
                 }
             }
-            .navigationTitle("已签应用")
+            .navigationTitle("应用库")
             .sheet(item: $selectedApp) { app in
                 AppDetailView(app: app)
             }
@@ -31,11 +28,22 @@ struct AppsView: View {
             Image(systemName: "apps.iphone")
                 .font(.system(size: 48))
                 .foregroundColor(.secondary)
-            Text("暂无已签名应用")
+            Text("暂无应用")
                 .font(.headline)
-            Text("签名完成后，应用会出现在这里")
+            Text("从首页导入 IPA 或 ZIP 文件")
                 .font(.subheadline)
                 .foregroundColor(.secondary)
+        }
+    }
+
+    @ViewBuilder
+    private func appSection(_ title: String, apps: [AppInfo]) -> some View {
+        if !apps.isEmpty {
+            Section(title) {
+                ForEach(apps) { app in
+                    Button { selectedApp = app } label: { appRow(app) }
+                }
+            }
         }
     }
 

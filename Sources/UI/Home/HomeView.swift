@@ -2,6 +2,8 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct HomeView: View {
+    @Binding var selection: AppTab
+    @State private var showBrowser = false
     @EnvironmentObject private var appState: AppState
     @State private var showFileImporter = false
     @State private var showAlert = false
@@ -18,9 +20,10 @@ struct HomeView: View {
                 .padding()
             }
             .navigationTitle("IPA Manager")
+            .sheet(isPresented: $showBrowser) { BrowserView() }
             .fileImporter(
                 isPresented: $showFileImporter,
-                allowedContentTypes: [.ipaType, .zip, .pkcs12],
+                allowedContentTypes: [.ipaType, .zip],
                 allowsMultipleSelection: true
             ) { result in
                 handleImport(result)
@@ -85,7 +88,7 @@ struct HomeView: View {
                 icon: "arrow.down.circle.fill",
                 color: .blue
             ) {
-                // TODO: 跳转到内置浏览器
+                showBrowser = true
             }
 
             functionCard(
@@ -101,15 +104,15 @@ struct HomeView: View {
                 icon: "lock.shield.fill",
                 color: .orange
             ) {
-                // TODO: 跳转到证书管理
+                selection = .certificates
             }
 
             functionCard(
-                title: "已签应用",
+                title: "应用库",
                 icon: "apps.iphone",
                 color: .purple
             ) {
-                // TODO: 跳转到已签应用
+                selection = .apps
             }
         }
     }
@@ -143,7 +146,7 @@ struct HomeView: View {
                     .foregroundColor(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
             } else {
-                ForEach(appState.signingTasks.prefix(5)) { task in
+                ForEach(Array(appState.signingTasks.suffix(5).reversed())) { task in
                     HStack {
                         VStack(alignment: .leading) {
                             Text(task.sourceAppName.isEmpty ? "未命名" : task.sourceAppName)
@@ -178,15 +181,19 @@ struct HomeView: View {
     private func handleImport(_ result: Result<[URL], Error>) {
         switch result {
         case .success(let urls):
+            var messages: [String] = []
             for url in urls {
                 appState.importFile(from: url) { importResult in
                     switch importResult {
                     case .success(let app):
-                        self.alertMessage = "已导入: \(app.name) (\(app.version))"
+                        messages.append("已导入: \(app.name) (\(app.version))")
                     case .failure(let error):
-                        self.alertMessage = error.localizedDescription
+                        messages.append("\(url.lastPathComponent): \(error.localizedDescription)")
                     }
-                    self.showAlert = true
+                    if messages.count == urls.count {
+                        alertMessage = messages.joined(separator: "\n")
+                        showAlert = true
+                    }
                 }
             }
         case .failure(let error):

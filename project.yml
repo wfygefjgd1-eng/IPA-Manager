@@ -85,11 +85,25 @@ targets:
           - UIInterfaceOrientationPortrait
         UILaunchScreen:
           UIColorName: ""
+  IPA Manager Tests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [Tests]
+    dependencies:
+      - target: IPA Manager
+      - package: ZIPFoundation
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: com.ipamanager.tests
 schemes:
   IPA Manager:
     build:
       targets:
         IPA Manager: all
+    test:
+      targets:
+        - IPA Manager Tests
     run:
       config: Debug
     archive:

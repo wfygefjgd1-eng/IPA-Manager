@@ -1,15 +1,25 @@
 import Foundation
+import Combine
 
-final class DownloadManager: NSObject {
+final class DownloadManager: NSObject, ObservableObject {
     static let shared = DownloadManager()
 
     private var session: URLSession!
     private var tasks: [UUID: URLSessionDownloadTask] = [:]
-    private var taskModels: [UUID: DownloadTask] = [:]
+    private let store = UserDefaultsStore()
+    private var lastProgress: [UUID: TimeInterval] = [:]
+    @Published private(set) var taskModels: [UUID: DownloadTask] = [:]
     var onDownloadComplete: ((URL) -> Void)?
 
     override init() {
         super.init()
+        for var model in store.loadDownloadTasks() {
+            if [.waiting, .downloading, .paused].contains(model.status) {
+                model.status = .failed
+                model.error = "下载已中断，可重新下载"
+            }
+            taskModels[model.id] = model
+        }
         let configuration = URLSessionConfiguration.default
         configuration.allowsCellularAccess = true
         configuration.timeoutIntervalForRequest = 60
@@ -28,6 +38,7 @@ final class DownloadManager: NSObject {
             task.status = .failed
             task.error = "无效 URL"
             taskModels[task.id] = task
+            saveHistory()
             completion(task)
             return
         }
@@ -39,28 +50,36 @@ final class DownloadManager: NSObject {
         let sessionTask = session.downloadTask(with: url)
         taskModels[task.id] = task
         tasks[task.id] = sessionTask
+        sessionTask.taskDescription = task.id.uuidString
+        saveHistory()
         sessionTask.resume()
         completion(task)
     }
 
     func pauseDownload(id: UUID) {
+        guard taskModels[id]?.status == .downloading else { return }
         tasks[id]?.suspend()
         taskModels[id]?.status = .paused
+        saveHistory()
     }
 
     func resumeDownload(id: UUID) {
+        guard taskModels[id]?.status == .paused else { return }
         tasks[id]?.resume()
         taskModels[id]?.status = .downloading
+        saveHistory()
     }
 
     func cancelDownload(id: UUID) {
         tasks[id]?.cancel()
         tasks.removeValue(forKey: id)
         taskModels.removeValue(forKey: id)
+        lastProgress.removeValue(forKey: id)
+        saveHistory()
     }
 
-    func snapshotTasks() -> [DownloadTask] {
-        Array(taskModels.values)
+    private func saveHistory() {
+        store.saveDownloadTasks(Array(taskModels.values))
     }
 }
 
@@ -72,9 +91,13 @@ extension DownloadManager: URLSessionDownloadDelegate {
         totalBytesWritten: Int64,
         totalBytesExpectedToWrite: Int64
     ) {
-        guard let id = tasks.first(where: { $0.value == downloadTask })?.key else { return }
-        taskModels[id]?.receivedBytes = totalBytesWritten
-        taskModels[id]?.totalBytes = totalBytesExpectedToWrite
+        guard let id = downloadTask.taskDescription.flatMap(UUID.init(uuidString:)) else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - (lastProgress[id] ?? 0) >= 0.25, var model = taskModels[id] else { return }
+        lastProgress[id] = now
+        model.receivedBytes = totalBytesWritten
+        model.totalBytes = totalBytesExpectedToWrite
+        taskModels[id] = model
     }
 
     func urlSession(
@@ -82,12 +105,14 @@ extension DownloadManager: URLSessionDownloadDelegate {
         downloadTask: URLSessionDownloadTask,
         didFinishDownloadingTo location: URL
     ) {
-        guard let id = tasks.first(where: { $0.value == downloadTask })?.key else { return }
+        guard let id = downloadTask.taskDescription.flatMap(UUID.init(uuidString:)) else { return }
 
         guard var model = taskModels[id] else { return }
         defer {
             tasks.removeValue(forKey: id)
             taskModels[id] = model
+            lastProgress.removeValue(forKey: id)
+            saveHistory()
         }
 
         guard let response = downloadTask.response as? HTTPURLResponse else {
@@ -101,10 +126,13 @@ extension DownloadManager: URLSessionDownloadDelegate {
             return
         }
 
-        let destination = AppFileManager.shared.fileURL(in: .downloads, name: model.fileName)
+        let destination = AppFileManager.shared.availableURL(in: .downloads, name: model.fileName)
 
         do {
-            try AppFileManager.shared.moveItem(from: location, to: destination)
+            try FileManager.default.moveItem(at: location, to: destination)
+            model.destinationPath = destination.path
+            model.receivedBytes = AppFileManager.shared.fileSize(at: destination)
+            model.totalBytes = model.receivedBytes
             model.status = .completed
             onDownloadComplete?(destination)
         } catch {
@@ -119,9 +147,11 @@ extension DownloadManager: URLSessionDownloadDelegate {
         didCompleteWithError error: Error?
     ) {
         guard let error = error else { return }
-        guard let id = tasks.first(where: { $0.value == task })?.key else { return }
+        guard let id = task.taskDescription.flatMap(UUID.init(uuidString:)) else { return }
         taskModels[id]?.status = .failed
         taskModels[id]?.error = error.localizedDescription
         tasks.removeValue(forKey: id)
+        lastProgress.removeValue(forKey: id)
+        saveHistory()
     }
 }

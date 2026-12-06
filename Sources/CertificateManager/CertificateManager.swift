@@ -12,10 +12,13 @@ final class CertificateManager {
         password: String,
         completion: @escaping (Result<CertificateInfo, Error>) -> Void
     ) {
+        let accessed = url.startAccessingSecurityScopedResource()
         DispatchQueue.global(qos: .userInitiated).async {
+            defer { if accessed { url.stopAccessingSecurityScopedResource() } }
             do {
-                let certificate = try self.readCertificate(from: url, password: password)
-                self.storePrivateKey(from: url, password: password, identifier: certificate.keychainIdentifier, passwordIdentifier: certificate.passwordKeychainIdentifier)
+                let data = try Data(contentsOf: url)
+                let certificate = try self.readCertificate(data: data, password: password)
+                try self.storePrivateKey(data: data, password: password, identifier: certificate.keychainIdentifier, passwordIdentifier: certificate.passwordKeychainIdentifier)
                 completion(.success(certificate))
             } catch {
                 completion(.failure(error))
@@ -78,10 +81,7 @@ final class CertificateManager {
         SecItemDelete(query as CFDictionary)
     }
 
-    private func readCertificate(from url: URL, password: String) throws -> CertificateInfo {
-        guard let data = try? Data(contentsOf: url) else {
-            throw AppError.certificateInvalid("无法读取 P12 文件")
-        }
+    private func readCertificate(data: Data, password: String) throws -> CertificateInfo {
 
         var items: CFArray?
         let options: [String: Any] = [
@@ -170,9 +170,8 @@ final class CertificateManager {
         }
     }
 
-    private func storePrivateKey(from url: URL, password: String, identifier: String?, passwordIdentifier: String?) {
-        guard let identifier = identifier else { return }
-        guard let data = try? Data(contentsOf: url) else { return }
+    private func storePrivateKey(data: Data, password: String, identifier: String?, passwordIdentifier: String?) throws {
+        guard let identifier else { throw AppError.certificateInvalid("缺少证书标识") }
 
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -182,8 +181,8 @@ final class CertificateManager {
             kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly
         ]
 
-        SecItemDelete(query as CFDictionary)
         let status = SecItemAdd(query as CFDictionary, nil)
+        guard status == errSecSuccess else { throw AppError.certificateInvalid("保存证书失败 (\(status))") }
 
         if let passwordIdentifier = passwordIdentifier, !password.isEmpty {
             let pwdData = Data(password.utf8)
@@ -194,9 +193,14 @@ final class CertificateManager {
                 kSecValueData as String: pwdData,
                 kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly
             ]
-            SecItemDelete(pwdQuery as CFDictionary)
             let pwdStatus = SecItemAdd(pwdQuery as CFDictionary, nil)
-            Logger.info("密码存储状态: \(pwdStatus)")
+            guard pwdStatus == errSecSuccess else {
+                var undo = query
+                undo.removeValue(forKey: kSecValueData as String)
+                undo.removeValue(forKey: kSecAttrAccessible as String)
+                SecItemDelete(undo as CFDictionary)
+                throw AppError.certificateInvalid("保存密码失败 (\(pwdStatus))")
+            }
         }
 
         Logger.info("私钥存储状态: \(status)")

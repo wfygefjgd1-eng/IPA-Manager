@@ -46,19 +46,19 @@ struct AppDetailView: View {
             }
             .sheet(isPresented: $showInstallCertificatePicker) {
                 InstallCertificatePicker { cert in
-                    do {
-                        try appState.installApp(app, certificate: cert)
-                        alertMessage = "安装请求已发出"
-                    } catch {
-                        alertMessage = error.localizedDescription
+                    Task { @MainActor in
+                        do {
+                            try await appState.installApp(app, certificate: cert)
+                            alertMessage = "安装请求已发出"
+                        } catch {
+                            alertMessage = error.localizedDescription
+                        }
+                        showAlert = true
                     }
-                    showAlert = true
                 }
             }
             .sheet(isPresented: $showShareSheet) {
-                if let url = URL(string: app.path) {
-                    ShareSheet(items: [url])
-                }
+                ShareSheet(items: [URL(fileURLWithPath: app.path)])
             }
             .alert("提示", isPresented: $showAlert) {
                 Button("确定", role: .cancel) {}
@@ -152,8 +152,13 @@ struct AppDetailView: View {
             .disabled(isSigning)
 
             Button(role: .destructive) {
-                appState.removeSignedApp(app)
-                dismiss()
+                do {
+                    try appState.removeApp(app)
+                    dismiss()
+                } catch {
+                    alertMessage = error.localizedDescription
+                    showAlert = true
+                }
             } label: {
                 Label("删除", systemImage: "trash")
                     .frame(maxWidth: .infinity)
@@ -167,8 +172,13 @@ struct AppDetailView: View {
     private func startSigning(certificate: CertificateInfo, profile: ProvisioningInfo) {
         isSigning = true
         signProgress = 0
-        appState.signApp(app, certificate: certificate, profile: profile) { progress in
-            signProgress = progress
+        appState.signApp(app, certificate: certificate, profile: profile, progress: { signProgress = $0 }) { result in
+            isSigning = false
+            switch result {
+            case .success: alertMessage = "签名完成，文件已保存到应用库"
+            case .failure(let error): alertMessage = error.localizedDescription
+            }
+            showAlert = true
         }
     }
 }

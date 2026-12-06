@@ -107,6 +107,18 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             build
 
+      - name: Test import, library and install manifest
+        run: |
+          simulator=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          print(next(d["udid"] for runtime, group in reversed(list(devices.items()))
+                     if ".iOS-" in runtime for d in group if d["name"].startswith("iPhone")))
+          ')
+          "$RUNNER_TEMP/build-ios" -project "IPA Manager.xcodeproj" \\
+            -scheme "IPA Manager" -destination "id=$simulator" \\
+            -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/PackageTests" test
+
       - name: Build unsigned device IPA
         run: |
           "$RUNNER_TEMP/build-ios" -project "IPA Manager.xcodeproj" \

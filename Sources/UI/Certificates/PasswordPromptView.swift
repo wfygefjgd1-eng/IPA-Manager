@@ -48,7 +48,7 @@ struct PasswordPromptView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .padding(.horizontal)
-                .disabled(password.isEmpty || isImporting)
+                .disabled(isImporting)
             }
             .padding()
             .navigationTitle("证书导入")
@@ -64,7 +64,7 @@ struct PasswordPromptView: View {
     }
 
     private func importCertificate() {
-        guard let url = importURL, !password.isEmpty else { return }
+        guard let url = importURL else { return }
         isImporting = true
         showError = false
 

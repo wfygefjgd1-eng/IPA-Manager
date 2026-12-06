@@ -3,6 +3,7 @@ import WebKit
 
 struct BrowserView: View {
     @Environment(\.dismiss) private var dismiss
+    @State private var bookmarkRequest: URL?
     @State private var urlString = "https://github.com"
     @State private var isLoading = false
     @State private var canGoBack = false
@@ -16,6 +17,7 @@ struct BrowserView: View {
             VStack(spacing: 0) {
                 WebView(
                     url: $urlString,
+                    bookmarkRequest: $bookmarkRequest,
                     isLoading: $isLoading,
                     canGoBack: $canGoBack,
                     canGoForward: $canGoForward,
@@ -48,7 +50,7 @@ struct BrowserView: View {
             }
             .sheet(isPresented: $showBookmarks) {
                 BookmarkView { url in
-                    urlString = url.absoluteString
+                    bookmarkRequest = url
                     showBookmarks = false
                 }
             }
@@ -122,6 +124,7 @@ extension Notification.Name {
 
 private struct WebView: UIViewRepresentable {
     @Binding var url: String
+    @Binding var bookmarkRequest: URL?
     @Binding var isLoading: Bool
     @Binding var canGoBack: Bool
     @Binding var canGoForward: Bool
@@ -144,7 +147,17 @@ private struct WebView: UIViewRepresentable {
         return webView
     }
 
-    func updateUIView(_ uiView: WKWebView, context: Context) {}
+    func updateUIView(_ uiView: WKWebView, context: Context) {
+        if let destination = bookmarkRequest, context.coordinator.pendingBookmark != destination {
+            context.coordinator.pendingBookmark = destination
+            uiView.load(URLRequest(url: destination))
+            DispatchQueue.main.async {
+                if bookmarkRequest == destination { bookmarkRequest = nil }
+                context.coordinator.pendingBookmark = nil
+            }
+        }
+        context.coordinator.parent = self
+    }
 
     func makeCoordinator() -> Coordinator {
         Coordinator(parent: self)
@@ -173,6 +186,7 @@ private struct WebView: UIViewRepresentable {
 
     class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
         var parent: WebView
+        var pendingBookmark: URL?
         weak var webView: WKWebView?
 
         init(parent: WebView) {

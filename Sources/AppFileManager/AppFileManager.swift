@@ -32,6 +32,19 @@ final class AppFileManager {
         directoryURL(directory).appendingPathComponent(name)
     }
 
+    func availableURL(in directory: Directory, name: String) -> URL {
+        let original = fileURL(in: directory, name: name)
+        var url = original
+        var number = 2
+        while fileManager.fileExists(atPath: url.path) {
+            let stem = original.deletingPathExtension().lastPathComponent
+            let suffix = original.pathExtension.isEmpty ? "" : "." + original.pathExtension
+            url = original.deletingLastPathComponent().appendingPathComponent("\(stem) (\(number))\(suffix)")
+            number += 1
+        }
+        return url
+    }
+
     func ensureDirectoryStructure() {
         for dir in Directory.allCases {
             createDirectoryIfNeeded(directoryURL(dir))

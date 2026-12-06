@@ -70,7 +70,7 @@ struct CertificatesView: View {
                     certificateRow(certificate)
                 }
                 .onDelete { indexSet in
-                    for index in indexSet {
+                    for index in indexSet.reversed() {
                         appState.removeCertificate(appState.certificates[index])
                     }
                 }
@@ -89,7 +89,7 @@ struct CertificatesView: View {
                     profileRow(profile)
                 }
                 .onDelete { indexSet in
-                    for index in indexSet {
+                    for index in indexSet.reversed() {
                         appState.removeProfile(appState.profiles[index])
                     }
                 }
@@ -184,12 +184,11 @@ struct CertificatesView: View {
             }
         }
 
-        let destination = AppFileManager.shared.directoryURL(.profiles)
-            .appendingPathComponent(url.lastPathComponent)
+        let destination = AppFileManager.shared.availableURL(in: .profiles, name: url.lastPathComponent)
 
         do {
-            try AppFileManager.shared.copyItem(from: url, to: destination)
-            var profile = try ProvisioningManager.shared.importProfile(from: destination)
+            var profile = try ProvisioningManager.shared.importProfile(from: url)
+            try FileManager.default.copyItem(at: url, to: destination)
             profile.path = destination.path
             appState.addProfile(profile)
             alertMessage = "描述文件导入成功: \(profile.name)"

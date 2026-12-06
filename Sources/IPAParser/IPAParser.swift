@@ -1,91 +1,54 @@
 import Foundation
+import ZIPFoundation
 
-protocol IPAParsing {
-    func parse(fileURL: URL) throws -> ParsedPackage
-    func parseAppInfo(fileURL: URL) throws -> AppInfo
-}
-
-struct ParsedPackage {
-    let appURL: URL
-    let infoPlistURL: URL
-    let rootURL: URL
-}
-
-final class IPAParser {
-    private let fileManager = FileManager.default
-    private let zipManager = ZipManager.shared
-    private let infoParser = InfoPlistParser()
-
-    func parse(fileURL: URL) throws -> ParsedPackage {
-        let ext = fileURL.pathExtension.lowercased()
-        guard ext == "ipa" || ext == "zip" else {
-            throw AppError.operationFailed("不支持的格式: \(ext)")
+struct IPAParser {
+    func parseAppInfo(fileURL: URL, iconURL: URL? = nil) throws -> AppInfo {
+        guard ["ipa", "zip"].contains(fileURL.pathExtension.lowercased()) else {
+            throw AppError.operationFailed("仅支持 IPA 和 ZIP 文件")
         }
-        guard fileManager.fileExists(atPath: fileURL.path) else {
-            throw AppError.fileNotFound(fileURL.path)
-        }
-
-        let extractDir = extractedDirectory(for: fileURL)
-        try zipManager.unzip(archiveURL: fileURL, destinationURL: extractDir)
-
-        guard let appURL = findAppBundle(in: extractDir) else {
-            throw AppError.operationFailed("未找到 .app 应用包")
-        }
-
-        let infoPlistURL = appURL.appendingPathComponent("Info.plist")
-        guard fileManager.fileExists(atPath: infoPlistURL.path) else {
-            throw AppError.operationFailed("未找到 Info.plist: \(appURL.lastPathComponent)")
-        }
-
-        return ParsedPackage(appURL: appURL, infoPlistURL: infoPlistURL, rootURL: extractDir)
-    }
-
-    func parseAppInfo(fileURL: URL) throws -> AppInfo {
-        let package = try parse(fileURL: fileURL)
-        var info = try infoParser.parse(at: package.infoPlistURL)
-        info.path = package.appURL.path
-        info.size = AppFileManager.shared.fileSize(at: fileURL)
-        return info
-    }
-
-    func convertToIPAIfNeeded(fileURL: URL) throws -> URL {
-        let ext = fileURL.pathExtension.lowercased()
-        if ext == "ipa" { return fileURL }
-
-        let package = try parse(fileURL: fileURL)
-        let payloadDir = package.rootURL.appendingPathComponent("Payload", isDirectory: true)
-
-        if !fileManager.fileExists(atPath: payloadDir.path) {
-            try fileManager.createDirectory(at: payloadDir, withIntermediateDirectories: true)
-            try fileManager.moveItem(at: package.appURL, to: payloadDir.appendingPathComponent(package.appURL.lastPathComponent))
-        }
-
-        let outputURL = AppFileManager.shared.directoryURL(.ipa)
-            .appendingPathComponent(fileURL.deletingPathExtension().lastPathComponent + ".ipa")
-        try zipManager.zip(folderURL: package.rootURL, outputURL: outputURL)
-        return outputURL
-    }
-
-    func findAppBundle(in rootURL: URL) -> URL? {
-        let candidates = [
-            rootURL.appendingPathComponent("Payload", isDirectory: true),
-            rootURL.appendingPathComponent("Archive/Products/Applications", isDirectory: true),
-            rootURL
-        ]
-
-        for candidate in candidates {
-            guard let items = try? fileManager.contentsOfDirectory(at: candidate, includingPropertiesForKeys: nil) else {
-                continue
-            }
-            if let app = items.first(where: { $0.pathExtension == "app" }) {
-                return app
+        let archive = try Archive(url: fileURL, accessMode: .read)
+        var best: (entry: Entry, rank: Int)?
+        for entry in archive where entry.type == .file && entry.path.hasSuffix(".app/Info.plist") {
+            let parts = entry.path.split(separator: "/", omittingEmptySubsequences: false)
+            let parent = parts.dropLast(2).joined(separator: "/")
+            guard let rank = ["Payload", "Archive/Products/Applications", ""].firstIndex(of: parent),
+                  !entry.path.hasPrefix("/") else { continue }
+            if best == nil || rank < best!.rank {
+                best = (entry, rank)
+                if rank == 0 { break }
             }
         }
-        return nil
-    }
-
-    private func extractedDirectory(for fileURL: URL) -> URL {
-        let baseName = fileURL.deletingPathExtension().lastPathComponent
-        return AppFileManager.shared.directoryURL(.extracted).appendingPathComponent(baseName, isDirectory: true)
+        guard let entry = best?.entry else { throw AppError.operationFailed("未找到应用的 Info.plist") }
+        var data = Data()
+        let checksum = try archive.extract(entry) { chunk in
+            guard data.count + chunk.count <= 16 * 1024 * 1024 else {
+                throw AppError.operationFailed("Info.plist 过大")
+            }
+            data.append(chunk)
+        }
+        guard checksum == entry.checksum else { throw Archive.ArchiveError.invalidCRC32 }
+        let plist = try InfoPlistParser(data: data)
+        var app = plist.info
+        app.path = fileURL.path
+        app.size = AppFileManager.shared.fileSize(at: fileURL)
+        if let iconURL, let name = plist.iconName, !name.isEmpty {
+            let prefix = String(entry.path.dropLast("Info.plist".count))
+            let icon = archive.lazy.filter { item in
+                guard item.type == .file, item.path.hasPrefix(prefix) else { return false }
+                let basename = item.path.dropFirst(prefix.count)
+                return !basename.contains("/") && basename.hasPrefix(name)
+                    && ["png", "jpg", "jpeg"].contains((item.path as NSString).pathExtension.lowercased())
+            }.max { $0.path.count < $1.path.count }
+            if let icon {
+                do {
+                    let checksum = try archive.extract(icon, to: iconURL)
+                    guard checksum == icon.checksum else { throw Archive.ArchiveError.invalidCRC32 }
+                    app.iconPath = iconURL.path
+                } catch {
+                    try? FileManager.default.removeItem(at: iconURL)
+                }
+            }
+        }
+        return app
     }
 }
