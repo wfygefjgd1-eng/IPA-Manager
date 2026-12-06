@@ -1,5 +1,6 @@
 import SwiftUI
 import ImageIO
+import UIKit
 
 struct AppIconView: View {
     let iconPath: String?

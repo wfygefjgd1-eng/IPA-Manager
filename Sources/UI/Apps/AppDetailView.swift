@@ -152,12 +152,13 @@ struct AppDetailView: View {
             .disabled(isSigning)
 
             Button(role: .destructive) {
-                do {
-                    try appState.removeApp(app)
-                    dismiss()
-                } catch {
-                    alertMessage = error.localizedDescription
-                    showAlert = true
+                appState.removeApp(app) { result in
+                    switch result {
+                    case .success: dismiss()
+                    case .failure(let error):
+                        alertMessage = error.localizedDescription
+                        showAlert = true
+                    }
                 }
             } label: {
                 Label("删除", systemImage: "trash")

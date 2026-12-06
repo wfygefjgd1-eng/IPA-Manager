@@ -6,7 +6,7 @@ protocol SigningEngineProtocol {
         certificate: CertificateInfo,
         profile: ProvisioningInfo,
         progress: @escaping (Double) -> Void
-    ) throws -> String
+    ) throws -> AppInfo
 }
 
 final class SigningEngine: SigningEngineProtocol {
@@ -21,7 +21,7 @@ final class SigningEngine: SigningEngineProtocol {
         certificate: CertificateInfo,
         profile: ProvisioningInfo,
         progress: @escaping (Double) -> Void
-    ) throws -> String {
+    ) throws -> AppInfo {
         signingLock.lock()
         defer { signingLock.unlock() }
 
@@ -83,9 +83,10 @@ final class SigningEngine: SigningEngineProtocol {
             throw AppError.signFailed(message)
         }
 
+        let signed = try AppLibrary().inspect(staging, destination: outputURL, directory: .signed)
         try FileManager.default.moveItem(at: staging, to: outputURL)
         Logger.info("签名完成: \(outputURL.path)")
-        return outputURL.path
+        return signed
     }
 
     private func exportP12(identifier: String) throws -> URL {

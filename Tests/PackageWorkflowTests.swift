@@ -55,8 +55,7 @@ final class PackageWorkflowTests: XCTestCase {
         var imported: [AppInfo] = []
         defer {
             for app in imported {
-                try? FileManager.default.removeItem(atPath: app.path)
-                if let icon = app.iconPath { try? FileManager.default.removeItem(atPath: icon) }
+                try? library.remove(app)
             }
         }
         imported.append(try library.importFile(url))
@@ -68,8 +67,10 @@ final class PackageWorkflowTests: XCTestCase {
         for app in imported {
             XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: app.path)), bytes)
         }
-        let paths = Set(library.load(.ipa).map(\.path))
-        XCTAssertTrue(imported.allSatisfy { paths.contains($0.path) })
+        let restored = library.load(.ipa)
+        for app in imported {
+            XCTAssertEqual(restored.first(where: { $0.path == app.path })?.bundleID, app.bundleID)
+        }
     }
 
     func testManifestUsesArchiveIdentityAndServedPackageRoute() throws {

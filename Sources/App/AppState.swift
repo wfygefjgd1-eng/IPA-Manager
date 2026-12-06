@@ -14,6 +14,7 @@ final class AppState: ObservableObject {
     private let fileManager = AppFileManager.shared
     private let store = UserDefaultsStore()
     private let library = AppLibrary()
+    private let signingQueue = DispatchQueue(label: "com.ipamanager.signing", qos: .userInitiated)
     private let libraryQueue = DispatchQueue(label: "com.ipamanager.library", qos: .userInitiated)
 
     init() {
@@ -81,38 +82,25 @@ final class AppState: ObservableObject {
         signingTasks.append(task)
         saveState()
 
-        DispatchQueue.global(qos: .userInitiated).async {
+        let taskID = task.id
+        signingQueue.async {
             DispatchQueue.main.async {
-                if let index = self.signingTasks.firstIndex(where: { $0.id == task.id }) {
+                if let index = self.signingTasks.firstIndex(where: { $0.id == taskID }) {
                     self.signingTasks[index].status = .processing
                 }
             }
 
             do {
-                let signedPath = try SigningEngine.shared.sign(
+                let signed = try SigningEngine.shared.sign(
                     sourcePath: app.path,
                     certificate: certificate,
                     profile: profile,
                     progress: { p in
                         DispatchQueue.main.async {
-                            progress(p)
-                            if let index = self.signingTasks.firstIndex(where: { $0.id == task.id }) {
-                                self.signingTasks[index].progress = p
-                            }
-                        }
-                    }
-                )
-
-                DispatchQueue.main.async {
-                    if let index = self.signingTasks.firstIndex(where: { $0.id == task.id }) {
+                    if let index = self.signingTasks.firstIndex(where: { $0.id == taskID }) {
                         self.signingTasks[index].status = .success
                         self.signingTasks[index].progress = 1.0
-                        self.signingTasks[index].outputPath = signedPath
-                        var signed = app
-                        signed.id = UUID()
-                        signed.path = signedPath
-                        signed.isSigned = true
-                        signed.size = self.fileManager.fileSize(at: URL(fileURLWithPath: signedPath))
+                        self.signingTasks[index].outputPath = signed.path
                         self.installedApps.append(signed)
                     }
                     self.saveState()
@@ -120,7 +108,7 @@ final class AppState: ObservableObject {
                 }
             } catch {
                 DispatchQueue.main.async {
-                    if let index = self.signingTasks.firstIndex(where: { $0.id == task.id }) {
+                    if let index = self.signingTasks.firstIndex(where: { $0.id == taskID }) {
                         self.signingTasks[index].status = .failed
                         self.signingTasks[index].error = error.localizedDescription
                     }
@@ -183,12 +171,19 @@ final class AppState: ObservableObject {
         saveState()
     }
 
-    func removeApp(_ app: AppInfo) throws {
-        try fileManager.deleteItem(at: URL(fileURLWithPath: app.path))
-        if app.isSigned {
-            installedApps.removeAll { $0.id == app.id }
-        } else {
-            importedApps.removeAll { $0.id == app.id }
+    func removeApp(_ app: AppInfo, completion: @escaping (Result<Void, Error>) -> Void) {
+        libraryQueue.async {
+            let result = Result { try self.library.remove(app) }
+            DispatchQueue.main.async {
+                if case .success = result {
+                    if app.isSigned {
+                        self.installedApps.removeAll { $0.id == app.id }
+                    } else {
+                        self.importedApps.removeAll { $0.id == app.id }
+                    }
+                }
+                completion(result)
+            }
         }
     }
 }

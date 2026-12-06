@@ -41,7 +41,7 @@ final class LocalInstallServer {
                             next.cancel()
                         }
                         pending = nil
-                    case .failed(let error):
+                    case .waiting(let error), .failed(let error):
                         pending?.resume(throwing: error)
                         pending = nil
                         next?.cancel()
