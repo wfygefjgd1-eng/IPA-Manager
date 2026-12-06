@@ -95,6 +95,7 @@ targets:
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES
+        HEADER_SEARCH_PATHS: "$(SRCROOT)/Vendor/zsign/ios"
         PRODUCT_BUNDLE_IDENTIFIER: com.ipamanager.tests
 schemes:
   IPA Manager:

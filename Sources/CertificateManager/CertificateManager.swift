@@ -30,7 +30,7 @@ final class CertificateManager {
         guard let data = self.readP12Data(identifier: identifier) else {
             throw AppError.certificateInvalid("未找到私钥数据")
         }
-        try data.write(to: url)
+        try data.write(to: url, options: [.atomic, .completeFileProtection])
     }
 
     func readPassword(for certificate: CertificateInfo) -> String? {

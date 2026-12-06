@@ -89,8 +89,8 @@ final class SigningEngine: SigningEngineProtocol {
     }
 
     private func exportP12(identifier: String) throws -> URL {
-        let tempURL = fileManager.directoryURL(.certificates)
-            .appendingPathComponent("export-\(identifier).p12")
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("\(UUID().uuidString).p12")
         try certManager.exportP12(identifier: identifier, to: tempURL)
         return tempURL
     }

@@ -13,7 +13,7 @@ struct IPAParser {
             let parent = parts.dropLast(2).joined(separator: "/")
             guard let rank = ["Payload", "Archive/Products/Applications", ""].firstIndex(of: parent),
                   !entry.path.hasPrefix("/") else { continue }
-            if best == nil || rank < best!.rank {
+            if rank < (best?.rank ?? Int.max) {
                 best = (entry, rank)
                 if rank == 0 { break }
             }
