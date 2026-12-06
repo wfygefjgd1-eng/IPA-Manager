@@ -39,6 +39,30 @@ final class PackageWorkflowTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: icon), Data([1, 2, 3]))
     }
 
+    func testMetadataReadOnLargeArchive() throws {
+        let manager = FileManager.default
+        let url = try package()
+        try manager.removeItem(at: url)
+        let root = folder.appendingPathComponent("source")
+        let asset = root.appendingPathComponent("Payload/Demo.app/LargeAsset")
+        try Data(repeating: 0x41, count: 32 * 1024 * 1024).write(to: asset)
+        try manager.zipItem(at: root, to: url, shouldKeepParent: false, compressionMethod: .deflate)
+
+        let extracted = folder.appendingPathComponent("expanded")
+        let start = ProcessInfo.processInfo.systemUptime
+        try manager.unzipItem(at: url, to: extracted)
+        let expandedAt = ProcessInfo.processInfo.systemUptime
+        let icon = folder.appendingPathComponent("large-package-icon")
+        let app = try IPAParser().parseAppInfo(fileURL: url, iconURL: icon)
+        let finished = ProcessInfo.processInfo.systemUptime
+
+        XCTAssertEqual(app.bundleID, "org.example.demo")
+        XCTAssertEqual(try Data(contentsOf: icon), Data([1, 2, 3]))
+        XCTAssertEqual(AppFileManager.shared.fileSize(at: extracted.appendingPathComponent("Payload/Demo.app/LargeAsset")), 32 * 1024 * 1024)
+        print(String(format: "32 MiB fixture: full extraction %.2f ms, metadata and icon %.2f ms",
+                     (expandedAt - start) * 1000, (finished - expandedAt) * 1000))
+    }
+
     func testArchivedApplicationLayout() throws {
         let url = try package(layout: "Archive/Products/Applications/Demo.app", name: "含 空格.zip")
         XCTAssertEqual(try IPAParser().parseAppInfo(fileURL: url).build, "42")
