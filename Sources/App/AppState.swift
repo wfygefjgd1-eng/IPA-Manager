@@ -97,6 +97,15 @@ final class AppState: ObservableObject {
                     profile: profile,
                     progress: { p in
                         DispatchQueue.main.async {
+                            progress(p)
+                            if let index = self.signingTasks.firstIndex(where: { $0.id == taskID }) {
+                                self.signingTasks[index].progress = p
+                            }
+                        }
+                    }
+                )
+
+                DispatchQueue.main.async {
                     if let index = self.signingTasks.firstIndex(where: { $0.id == taskID }) {
                         self.signingTasks[index].status = .success
                         self.signingTasks[index].progress = 1.0
