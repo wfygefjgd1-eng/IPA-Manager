@@ -9,6 +9,7 @@ final class UserDefaultsStore {
         static let signingTasks = "stored_signing_tasks"
         static let downloadTasks = "stored_download_tasks"
         static let importedApps = "stored_imported_apps"
+        static let checkedLegacyImports = "checked_legacy_imports_218"
         static let schemaVersion = "storage_schema_version"
         /// 导入/下载完成后自动签名并安装（默认开）
         static let autoSignAndInstall = "setting_auto_sign_and_install"
@@ -93,6 +94,11 @@ final class UserDefaultsStore {
                 Logger.info("已清理无时间戳的旧备份: \(backupKey)")
             }
         }
+    }
+
+    var hasCheckedLegacyImports: Bool {
+        get { defaults.bool(forKey: Keys.checkedLegacyImports) }
+        set { defaults.set(newValue, forKey: Keys.checkedLegacyImports) }
     }
 
     func loadImportedApps() -> [AppInfo] {

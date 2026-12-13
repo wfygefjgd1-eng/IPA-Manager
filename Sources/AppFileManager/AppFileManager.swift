@@ -67,7 +67,8 @@ final class AppFileManager {
            !isDirectory.boolValue {
             // 只替换原版自带的说明，保留用户编辑过的同名文件。
             let legacyText = Self.documentsReadmeContent.replacingOccurrences(of: "IPA GaN", with: "IPA Manager")
-            guard (try? String(contentsOf: markerURL, encoding: .utf8)) == legacyText else { return }
+            guard fileSize(at: markerURL) == Int64(legacyText.utf8.count),
+                  (try? String(contentsOf: markerURL, encoding: .utf8)) == legacyText else { return }
         }
         do {
             try Data(Self.documentsReadmeContent.utf8).write(to: markerURL, options: .atomic)

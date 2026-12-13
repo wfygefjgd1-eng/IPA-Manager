@@ -23,27 +23,21 @@ final class CertificateManager {
                 }
             }
             do {
-                var certificate = try self.readCertificate(from: url, password: password)
-                // 稳定 keychain ID：基于 P12 文件内容（SHA256 前 8 字节）生成，
-                // 同一证书（同一文件内容）重复导入会得到相同 ID，外层可按 ID
-                // 去重 / 复用私钥，避免"重复导入同一证书产生 N 条记录"的历史 bug。
-                // 旧版本用 UUID().uuidString，每次导入都新生成，重复导入会创建 N 条记录
-                // + N 份 Keychain 私钥副本（按 identifier 各占一条）。
-                if let p12Data = try? Data(contentsOf: url) {
-                    let stableID = Self.stableKeychainID(for: p12Data, password: password, role: "cert")
-                    certificate.keychainIdentifier = stableID
-                    if !password.isEmpty {
-                        certificate.passwordKeychainIdentifier =
-                            Self.stableKeychainID(for: p12Data, password: password, role: "pwd")
-                    }
+                // 同一次导入共用一份数据计算稳定标识、执行系统解析回退和写入钥匙串。
+                guard let data = try? Data(contentsOf: url) else {
+                    throw AppError.certificateInvalid("无法读取 P12 文件")
                 }
-                let storeStatus = self.storePrivateKey(
-                    from: url, password: password,
-                    identifier: certificate.keychainIdentifier,
+                var certificate = try self.readCertificate(from: url, data: data, password: password)
+                let identifier = Self.stableKeychainID(for: data, password: password, role: "cert")
+                certificate.keychainIdentifier = identifier
+                if !password.isEmpty {
+                    certificate.passwordKeychainIdentifier = Self.stableKeychainID(for: data, password: password, role: "pwd")
+                }
+                let code = self.storePrivateKey(
+                    data: data, password: password, identifier: identifier,
                     passwordIdentifier: certificate.passwordKeychainIdentifier
                 )
-                guard let storeStatus = storeStatus, storeStatus == errSecSuccess else {
-                    let code = storeStatus ?? -1
+                guard code == errSecSuccess else {
                     let reason: String
                     switch code {
                     case errSecAuthFailed:
@@ -95,7 +89,7 @@ final class CertificateManager {
             throw AppError.certificateInvalid("未找到私钥数据")
         }
         do {
-            try data.write(to: url, options: .atomic)
+            try data.write(to: url, options: [.atomic, .completeFileProtection])
             // 与 SigningEngine 的 PEM 私钥文件一致：0600 仅当前用户可读写
             //（私钥材料不因导出路径不同而放宽权限）
             try? FileManager.default.setAttributes(
@@ -212,21 +206,14 @@ final class CertificateManager {
         }
     }
 
-    private func readCertificate(from url: URL, password: String) throws -> CertificateInfo {
-        let accessed = url.startAccessingSecurityScopedResource()
-        defer {
-            if accessed {
-                url.stopAccessingSecurityScopedResource()
-            }
-        }
-
+    private func readCertificate(from url: URL, data: Data, password: String) throws -> CertificateInfo {
         // 优先用 OpenSSL 解析（支持 PBES2/AES 等新式 P12）；失败再回退系统 SecPKCS12Import，
         // 保证用户导入的各类 P12 都能识别。
         if let info = try? readCertificateViaOpenSSL(from: url, password: password) {
             return info
         }
 
-        return try readCertificateViaSecurityFramework(from: url, password: password)
+        return try readCertificateViaSecurityFramework(data: data, password: password)
     }
 
     private func readCertificateViaOpenSSL(from url: URL, password: String) throws -> CertificateInfo {
@@ -252,18 +239,6 @@ final class CertificateManager {
                 certInfo.expireDate = Date(timeIntervalSince1970: TimeInterval(info.endTime))
             }
             certInfo.isPasswordProtected = !password.isEmpty
-            // 统一改用 stableKeychainID（基于 P12 SHA256 前 8 字节 + 密码 + 角色），
-            // 与 importCertificate 入口行为一致，避免同一证书从两条路径导入产生 N 条 Keychain 记录
-            if let p12Data = try? Data(contentsOf: url) {
-                let stableID = Self.stableKeychainID(for: p12Data, password: password, role: "cert")
-                certInfo.keychainIdentifier = stableID
-                if !password.isEmpty {
-                    certInfo.passwordKeychainIdentifier =
-                        Self.stableKeychainID(for: p12Data, password: password, role: "pwd")
-                }
-            } else {
-                certInfo.keychainIdentifier = UUID().uuidString
-            }
             return certInfo
         case -2:
             throw AppError.certificateInvalid("密码错误或证书格式不支持 (OpenSSL)")
@@ -279,11 +254,7 @@ final class CertificateManager {
         }
     }
 
-    private func readCertificateViaSecurityFramework(from url: URL, password: String) throws -> CertificateInfo {
-        guard let data = try? Data(contentsOf: url) else {
-            throw AppError.certificateInvalid("无法读取 P12 文件")
-        }
-
+    private func readCertificateViaSecurityFramework(data: Data, password: String) throws -> CertificateInfo {
         var items: CFArray?
         let options: [String: Any] = [
             kSecImportExportPassphrase as String: password
@@ -312,19 +283,6 @@ final class CertificateManager {
         var info = CertificateInfo()
         info.name = first[kSecImportItemLabel as String] as? String ?? "P12 证书"
         info.isPasswordProtected = !password.isEmpty
-        // 统一改用 stableKeychainID（基于 P12 SHA256 前 8 字节 + 密码 + 角色），
-        // 与 OpenSSL 路径一致，避免同一证书从回退路径导入时仍产生 N 条 Keychain 记录
-        //（与 readCertificateViaOpenSSL 中相同的处理逻辑）。
-        if let p12Data = try? Data(contentsOf: url) {
-            let stableID = Self.stableKeychainID(for: p12Data, password: password, role: "cert")
-            info.keychainIdentifier = stableID
-            if !password.isEmpty {
-                info.passwordKeychainIdentifier = Self.stableKeychainID(for: p12Data, password: password, role: "pwd")
-            }
-        } else {
-            info.keychainIdentifier = UUID().uuidString
-        }
-
         if let cert = certChain.first {
             if let summary = SecCertificateCopySubjectSummary(cert) as String? {
                 info.commonName = summary
@@ -545,83 +503,44 @@ final class CertificateManager {
     /// 若仍返回 -25299（errSecDuplicateItem，常见于旧条目 access 属性不一致
     /// 导致 delete 匹配不到），再强制 remove 一次并重试 Add。
     @discardableResult
-    private func storePrivateKey(from url: URL, password: String, identifier: String?, passwordIdentifier: String?) -> OSStatus? {
-        guard let identifier = identifier else { return nil }
-        guard let data = try? Data(contentsOf: url) else { return errSecDecode }
-
-        var status = upsertKeychain(
-            service: keychainService,
-            account: identifier,
-            data: data
-        )
-
-        if let passwordIdentifier = passwordIdentifier, !password.isEmpty {
-            let pwdData = Data(password.utf8)
-            let pwdStatus = upsertKeychain(
-                service: keychainPasswordService,
-                account: passwordIdentifier,
-                data: pwdData
-            )
-            Logger.info("密码存储状态: \(pwdStatus)")
-            if pwdStatus != errSecSuccess {
-                Logger.error("密码写入 Keychain 失败: \(pwdStatus)")
-                status = pwdStatus
-            }
+    private func storePrivateKey(data: Data, password: String, identifier: String, passwordIdentifier: String?) -> OSStatus {
+        let key = upsertKeychain(service: keychainService, account: identifier, data: data)
+        guard key.status == errSecSuccess else { return key.status }
+        guard let passwordIdentifier, !password.isEmpty else { return errSecSuccess }
+        let result = upsertKeychain(service: keychainPasswordService, account: passwordIdentifier, data: Data(password.utf8))
+        if result.status != errSecSuccess && key.inserted {
+            // 只撤回本次新增的私钥，不碰之前导入且仍在使用的同一证书。
+            let query: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: keychainService,
+                kSecAttrAccount as String: identifier
+            ]
+            SecItemDelete(query as CFDictionary)
         }
-
-        Logger.info("私钥存储状态: \(status)")
-        return status
+        return result.status
     }
 
-    /// 先删后写：精确匹配 class+service+account 删除旧条目（errSecItemNotFound 视为预期），
-    /// 再写入数据。accessibility 优先用 WhenPasscodeSetThisDeviceOnly（要求设备密码的
-    /// 最强数据保护），设备未设密码等失败场景自动降级 WhenUnlockedThisDeviceOnly；
-    /// 若 Add 返回 -25299，再做一次 remove 并重试。
-    private func upsertKeychain(service: String, account: String, data: Data) -> OSStatus {
+    /// 先尝试新增。相同稳定标识的记录走原位更新，失败时保留旧数据与访问策略。
+    private func upsertKeychain(service: String, account: String, data: Data) -> (status: OSStatus, inserted: Bool) {
         let match: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account
         ]
-        let delStatus = SecItemDelete(match as CFDictionary)
-        if delStatus != errSecSuccess && delStatus != errSecItemNotFound {
-            Logger.warning("Keychain 旧条目删除失败: \(delStatus)（继续尝试写入）")
-        }
-
-        // 最强保护优先：要求设备已设置密码口令，若该策略写入失败（如设备未设密码）
-        // 自动降级为 WhenUnlockedThisDeviceOnly 再试一次。
-        let passcodeQuery: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecValueData as String: data,
-            kSecAttrAccessible as String: kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly
-        ]
-        var status = SecItemAdd(passcodeQuery as CFDictionary, nil)
-        if status != errSecSuccess {
-            let unlockQuery: [String: Any] = [
-                kSecClass as String: kSecClassGenericPassword,
-                kSecAttrService as String: service,
-                kSecAttrAccount as String: account,
-                kSecValueData as String: data,
-                kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-            ]
-            SecItemDelete(match as CFDictionary)
-            status = SecItemAdd(unlockQuery as CFDictionary, nil)
+        var attributes = match
+        attributes[kSecValueData as String] = data
+        attributes[kSecAttrAccessible as String] = kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly
+        var status = SecItemAdd(attributes as CFDictionary, nil)
+        if status != errSecSuccess && status != errSecDuplicateItem {
+            // 未设设备密码时沿用 214 的解锁后可用策略。
+            attributes[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+            status = SecItemAdd(attributes as CFDictionary, nil)
         }
         if status == errSecDuplicateItem {
-            // delete 匹配不到旧条目时 Add 报重复：强制再删一次并重试（用解锁策略）
-            SecItemDelete(match as CFDictionary)
-            let retryQuery: [String: Any] = [
-                kSecClass as String: kSecClassGenericPassword,
-                kSecAttrService as String: service,
-                kSecAttrAccount as String: account,
-                kSecValueData as String: data,
-                kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-            ]
-            status = SecItemAdd(retryQuery as CFDictionary, nil)
+            let changes = [kSecValueData as String: data]
+            return (SecItemUpdate(match as CFDictionary, changes as CFDictionary), false)
         }
-        return status
+        return (status, status == errSecSuccess)
     }
 
     private func readP12Data(identifier: String) -> Data? {

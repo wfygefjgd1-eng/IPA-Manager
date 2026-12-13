@@ -320,6 +320,17 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         HEADER_SEARCH_PATHS: "$(SRCROOT)/Vendor/zsign/ios"
         PRODUCT_BUNDLE_IDENTIFIER: com.ipamanager.tests
+  IPA GaN UI Tests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    dependencies:
+      - target: IPA GaN
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: IPA GaN
+        PRODUCT_BUNDLE_IDENTIFIER: com.ipamanager.uitests
 schemes:
   IPA GaN:
     build:
@@ -328,6 +339,7 @@ schemes:
     test:
       targets:
         - IPA GaN Tests
+        - IPA GaN UI Tests
     run:
       config: Debug
     archive:

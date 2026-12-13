@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 
 @main
-struct IPAManagerApp: App {
+struct IPAGaNApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var appState = AppState.shared
 

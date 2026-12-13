@@ -39,6 +39,25 @@ final class UpgradeTests: XCTestCase {
         XCTAssertNil(previous.resumeData)
     }
 
+    func testCompletedDownloadSurvivesContainerChange() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("包-12345678.ipa")
+        try Data([1, 2, 3]).write(to: file)
+        var task = DownloadTask()
+        task.destinationPath = "/previous-container/Documents/Downloads/" + file.lastPathComponent
+        task.status = .completed
+        task.totalBytes = 3
+        var mismatch = task
+        mismatch.totalBytes = 4
+        task.restoreCompletedPath(in: folder)
+        mismatch.restoreCompletedPath(in: folder)
+        XCTAssertEqual(task.status, .completed)
+        XCTAssertEqual(task.destinationPath, file.path)
+        XCTAssertEqual(mismatch.status, .failed)
+    }
+
     @MainActor
     func testDownloadProgressIsRowLocal() async throws {
         let list = DownloadList()

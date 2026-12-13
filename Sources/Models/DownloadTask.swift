@@ -30,6 +30,24 @@ struct DownloadTask: Identifiable, Codable, Hashable {
     /// 不依赖可能重名的文件名/应用名
     var resolvedBundleID: String?
 
+    /// 覆盖安装会改变容器路径。仅在原文件名和已知大小一致时恢复已完成任务。
+    mutating func restoreCompletedPath(in folder: URL) {
+        guard status == .completed else { return }
+        if !destinationPath.isEmpty {
+            if FileManager.default.fileExists(atPath: destinationPath) { return }
+            let previous = URL(fileURLWithPath: destinationPath)
+            let file = folder.appendingPathComponent(previous.lastPathComponent)
+            if let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+               values.isRegularFile == true, let size = values.fileSize,
+               totalBytes <= 0 || Int64(size) == totalBytes {
+                destinationPath = file.path
+                return
+            }
+        }
+        status = .failed
+        error = "文件已丢失"
+    }
+
     var progress: Double {
         guard totalBytes > 0 else { return 0 }
         return min(Double(receivedBytes) / Double(totalBytes), 1.0)

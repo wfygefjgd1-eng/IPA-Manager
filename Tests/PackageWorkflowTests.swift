@@ -110,6 +110,12 @@ final class PackageWorkflowTests: XCTestCase {
             try manager.removeItem(at: url)
         }
         XCTAssertNotEqual(imported[0].path, imported[1].path)
+        let replacement = try package(name: name, identifier: imported[0].bundleID)
+        let updated = try await add(replacement)
+        XCTAssertEqual(updated.id, imported[0].id)
+        XCTAssertEqual(updated.path, imported[0].path)
+        originals[0] = try Data(contentsOf: replacement)
+        try manager.removeItem(at: replacement)
         let invalid = folder.appendingPathComponent(name)
         try Data("invalid".utf8).write(to: invalid)
         do {
@@ -117,6 +123,16 @@ final class PackageWorkflowTests: XCTestCase {
             XCTFail("Invalid file was imported")
         } catch {
             XCTAssertFalse(error.localizedDescription.isEmpty)
+        }
+        // 当用户直接选择资料库中的损坏文件时，错误分支也不能删除原件。
+        let inPlace = AppFileManager.shared.directoryURL(.ipa).appendingPathComponent(UUID().uuidString + ".ipa")
+        try manager.copyItem(at: invalid, to: inPlace)
+        defer { try? manager.removeItem(at: inPlace) }
+        do {
+            _ = try await add(inPlace)
+            XCTFail("Broken in-place import succeeded")
+        } catch {
+            XCTAssertEqual(try Data(contentsOf: inPlace), Data("invalid".utf8))
         }
         let restored = UserDefaultsStore().loadImportedApps()
         for (app, bytes) in zip(imported, originals) {

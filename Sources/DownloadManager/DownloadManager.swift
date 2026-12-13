@@ -95,10 +95,13 @@ final class DownloadManager: NSObject {
 
         guard let url = URL(string: urlString),
               let scheme = url.scheme?.lowercased(),
-              scheme == "http" || scheme == "https" else {
+              scheme == "http" || scheme == "https",
+              let host = url.host, !host.isEmpty else {
             task.status = .failed
             task.error = "仅支持 http/https 链接"
             task.fileName = Self.sanitizeFileName(urlString)
+            taskModels[task.id] = task
+            persistTasks()
             completion(task)
             return
         }
@@ -124,7 +127,7 @@ final class DownloadManager: NSObject {
     }
 
     func pauseDownload(id: UUID) {
-        guard taskModels[id] != nil else { return }
+        guard taskModels[id]?.status == .downloading else { return }
         if let sessionTask = tasks[id] {
             // 产出断点数据：旧实现 suspend() 只停不产 resumeData——进程随后被杀
             // （iOS 随时回收后台 App），重启后"继续"只能整包重下，断点续传对
@@ -147,6 +150,7 @@ final class DownloadManager: NSObject {
     }
 
     func resumeDownload(id: UUID) {
+        guard taskModels[id]?.status == .paused else { return }
         // 暂停收尾窗口（见 resumeRequestedTaskIDs）：旧任务正在被 cancel 收尾，
         // resume() 是 no-op——登记"继续"意图，由 didCompleteWithError 的暂停分支
         // 重建任务并续传/重下，保证这次"继续"不丢。
@@ -215,16 +219,12 @@ final class DownloadManager: NSObject {
         guard !saved.isEmpty else { return }
 
         taskModels.restore(saved)
+        let downloadsFolder = AppFileManager.shared.directoryURL(.downloads)
         for var task in saved {
             switch task.status {
             case .completed:
-                let exists = !task.destinationPath.isEmpty
-                    && FileManager.default.fileExists(atPath: task.destinationPath)
-                if !exists {
-                    task.status = .failed
-                    task.error = "文件已丢失"
-                    taskModels[task.id] = task
-                }
+                task.restoreCompletedPath(in: downloadsFolder)
+                taskModels[task.id] = task
             case .downloading:
                 // 上次会话下载可能已完成并落盘，但中断/重试路径把状态残留成 downloading
                 // （retryDownload / rebuildTask 都写 .downloading 并持久化）。
@@ -315,7 +315,8 @@ final class DownloadManager: NSObject {
         var candidate = task
         guard let url = URL(string: candidate.url),
               let scheme = url.scheme?.lowercased(),
-              scheme == "http" || scheme == "https" else {
+              scheme == "http" || scheme == "https",
+              let host = url.host, !host.isEmpty else {
             candidate.status = .failed
             candidate.error = "无效 URL"
             taskModels[candidate.id] = candidate
@@ -647,7 +648,7 @@ extension DownloadManager: URLSessionDownloadDelegate {
         downloadTask: URLSessionDownloadTask,
         didFinishDownloadingTo location: URL
     ) {
-        guard let id = taskID(for: downloadTask) else { return }
+        guard let id = taskID(for: downloadTask), tasks[id] === downloadTask else { return }
         // 幽灵任务守卫（与 didCompleteWithError 的守卫对称）：任务已被主动删除时
         // 忽略回调，避免用占位模型（fileName 为空）把临时文件移动成 Downloads/download
         // 垃圾文件（临时文件由 URLSession 回收）。

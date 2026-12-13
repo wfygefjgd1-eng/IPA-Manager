@@ -35,19 +35,22 @@ jobs:
             exit 1
           }
           latest=$(gh release view --json tagName --jq .tagName)
-          # 218 是最后一个从旧 master 发布的版本。后续版本须包含上一正式版。
-          if [[ "$latest" != v1.0.218 ]]; then
-            git merge-base --is-ancestor "refs/tags/$latest" HEAD || {
-              echo "::error::Current revision does not contain the latest release $latest"
-              exit 1
-            }
-          fi
+          git merge-base --is-ancestor "refs/tags/$latest" HEAD || {
+            echo "::error::Current revision does not contain the latest release $latest"
+            exit 1
+          }
           echo "::notice::Build 214 ancestry confirmed. Previous release $latest. Source $GITHUB_SHA"
 
       - name: Set up Xcode and XcodeGen
         run: |
           xcodebuild -version
-          brew install xcodegen
+          # 直接使用固定版本的通用二进制，避免每次构建都更新 Homebrew。
+          cd "$RUNNER_TEMP"
+          curl -fLsS --retry 3 -o xcodegen.zip https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
+          echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  xcodegen.zip" | shasum -a 256 -c -
+          unzip -q xcodegen.zip
+          echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
+          xcodegen/bin/xcodegen --version
 
       - uses: actions/cache/restore@v4
         id: openssl

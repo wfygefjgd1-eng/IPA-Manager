@@ -368,7 +368,7 @@ enum AppGroup {
             if writeLogLine(data, to: container.url) { wrote = true }
         }
         if !wrote {
-            NSLog("[IPAManagerExt][无可用共享容器] %@", line)
+            NSLog("[IPA GaN Extension][无可用共享容器] %@", line)
         }
     }
 

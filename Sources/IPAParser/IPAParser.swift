@@ -190,7 +190,13 @@ final class IPAParser {
     /// 一次会话连续解析多个包时磁盘占用线性堆积。
     func parseAppInfoWithRoot(fileURL: URL, progress: ((Double) -> Void)? = nil) throws -> (info: AppInfo, rootURL: URL) {
         let package = try parse(fileURL: fileURL, progress: progress)
-        let plist = try infoParser.dictionary(at: package.infoPlistURL)
+        let plist: [String: Any]
+        do {
+            plist = try infoParser.dictionary(at: package.infoPlistURL)
+        } catch {
+            try? fileManager.removeItem(at: package.rootURL)
+            throw error
+        }
         var info = infoParser.appInfo(from: plist)
         info.path = package.appURL.path
         info.size = AppFileManager.shared.fileSize(at: fileURL)
@@ -336,6 +342,7 @@ final class IPAParser {
         // zip 导入的解压阶段最多只显示到 36% 就长期停滞。
         let package = try parse(fileURL: fileURL, progress: progress)
 
+        defer { try? fileManager.removeItem(at: package.rootURL) }
         // 构造干净的临时目录，只包含 Payload/<应用名>.app，
         // 保证打包出的 .ipa 无论源结构（Payload/、Archive/ 或裸 .app）都合法
         let stagingRoot = AppFileManager.shared.directoryURL(.extracted)
@@ -370,10 +377,6 @@ final class IPAParser {
             try? fileManager.removeItem(at: outputURL)
             throw error
         }
-        // 转换完成后源解压目录（Extracted/<base>-<UUID>，含外层 zip 全部内容与
-        // 内嵌 ipa 原件，轻松数百 MB）已无用：成功路径就地清理，不再留到下次
-        // 冷启动才被孤儿清扫（zip 导入的峰值磁盘占用直接降一半以上）。
-        try? fileManager.removeItem(at: package.rootURL)
         return outputURL
     }
 

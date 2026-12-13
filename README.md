@@ -1,4 +1,4 @@
-# IPA Manager
+# IPA GaN
 
 本地 IPA 签名与管理工具（iOS / SwiftUI）。所有签名均在设备本地完成，不上传任何文件；内置浏览器可直达 GitHub Releases / 各大 IPA 站点下载应用，导入后一键签名并安装到本机。
 
@@ -10,19 +10,19 @@
 - **断点续传下载**：下载任务支持暂停/恢复/断点续传，重启 App 后自动恢复。
 - **已签应用管理**：浏览已安装/已签名的应用，支持分享、删除、清除全部。
 - **多文件导入**：支持 IPA / ZIP（含 zip 内嵌 .ipa、.app 重打包）批量导入，自动识别应用信息并提取图标。
-- **系统分享接收（双扩展）**：分享面板应用行「IPA Manager」入口（分享扩展）+ 动作区「IPA Manager」入口（动作扩展，类似"QQ闪传分享"），任意 App 里分享 .ipa/.zip/证书文件原地接收，打开 App 自动导入并签名安装；同时保留文档类型投递（「拷贝到 IPA Manager」）多通道。
+- **系统分享接收（双扩展）**：分享面板应用行「IPA GaN 分享」入口（分享扩展）和动作区「IPA GaN 接收」入口（动作扩展，类似"QQ闪传分享"），任意 App 里分享 .ipa/.zip/证书文件原地接收，打开 App 自动导入并签名安装；同时保留文档类型投递（「拷贝到 IPA GaN」）多通道。
 - **诊断报告**：一键导出完整诊断日志（中文 ERROR/INFO 级别），便于排障。
 
-## 安装方式（网络要求）
+## 安装与升级
 
-- 支持任意网络环境：蜂窝网络、Wi-Fi、VPN（如 Loon/Shadowrocket 等）均可用，**无需关闭 VPN、无需连接 Wi-Fi**。
-- 安装通道（manifest 与载荷分离，Feather 同款方案）：签名完成后生成**公网 HTTPS manifest**（api.palera.in/genPlist，仅描述应用元数据与下载地址），IPA 本体由本机回环 `http://127.0.0.1:<随机端口>` 以明文 HTTP 提供，数据不出设备；回环地址在任何网络（蜂窝/VPN）下对本机始终可达，因此**无需关闭 VPN、无需连接 Wi-Fi**，任何网络下均可成功下载并安装。
-- 注：安装时系统会弹出“某某想要安装”的确认提示，这是 iOS 系统级安全确认（通用签名工具均无法绕过），点击“安装”后系统自动回到桌面并完成安装。
+从 [GitHub Releases](https://github.com/wfygefjgd1-eng/IPA-Manager/releases/latest) 下载未签名的 IPA 和同名 SHA-256 文件。使用自己的有效证书和描述文件签名，保留分享和动作扩展及原 App Group。升级前请先备份文件，尽量沿用原来的签名团队和 Bundle ID，避免卸载旧版。218 在 85% 重新打包时可能失败，请使用可用的 214 或其他可信签名工具完成这次升级。
+
+安装时由本机回环地址提供 IPA 文件。应用优先使用 api.palera.in 生成 HTTPS 安装清单，向服务发送应用名称、Bundle ID、版本和本地下载地址。若服务不可用，应用会尝试本地清单。网络、iOS 版本、证书与设备授权均可能影响安装，最终需要在系统弹窗中确认。
 
 ## 使用流程
 
 1. **准备证书**：在“证书”标签页导入自己的 P12/PFX（若为 zip 证书包 zip 内含 p12 + 描述文件，导入尝试常见密码 `1`，失败请改在证书页手动输入密码导入）与 mobileprovision 描述文件；选择默认证书与描述文件。
-2. **下载或导入应用**：在“下载”标签页浏览器中下载 .ipa/.zip；或在“首页”从文件 App 导入 / 用其他 App 的“打开方式”发送到本 App；也可以直接在微信 / QQ / 电报 / Safari / 文件等任意 App 里对 .ipa/.zip 文件点“分享”，选择“**IPA Manager**”（分享扩展入口，文件直接接收）或“**拷贝到 IPA Manager**”（文档投递入口），App 会自动导入并按第 3 步的“自动一条龙”签名安装。
+2. **下载或导入应用**：在“下载”标签页浏览器中下载 .ipa/.zip；或在“首页”从文件 App 导入 / 用其他 App 的“打开方式”发送到本 App；也可以直接在微信 / QQ / 电报 / Safari / 文件等任意 App 里对 .ipa/.zip 文件点“分享”，选择“**IPA GaN 分享**”（分享扩展入口，文件直接接收）或“**拷贝到 IPA GaN**”（文档投递入口），App 会自动导入并按第 3 步的“自动一条龙”签名安装。
 3. **签名并安装**：进入应用详情，点击“签名并安装”；签名完成后弹窗提示“签名完成，已发起安装”，可点“确定”留在详情页，或点“返回”关闭详情页并回到桌面首页。默认开启“签名完成后自动返回桌面”，弹窗出现约 1.5 秒后自动回桌面（设置中可关）。
    - **自动一条龙**（默认开，设置中可关）：任意方式导入成功（首页导入 / 下载完成自动导入 / 外部打开）后，App 自动用默认证书签名并直接发起安装，完成后自动回桌面等 iOS 弹安装确认，无需手动点操作；未配置有效默认证书时自动跳过并保留手动入口。
    - 签名完成后也可点“安装”用指定证书重新发起安装、或“分享”导出 IPA。
@@ -30,66 +30,46 @@
 
 ## 本地构建
 
-### 前置要求
+需要 macOS、Xcode、可用的 iOS 模拟器、Python 3，以及 Homebrew 的 XcodeGen 和 OpenSSL 3。构建脚本校验 OpenSSL 3.3.2 的源码哈希，分别为 arm64 设备和当前 Mac 架构的模拟器编译静态 libcrypto。
 
-- macOS 14+，Xcode 15.2 或更高（构建脚本在本地已验证；CI 使用 macos-15 镜像 + Xcode 16.4）
-- [XcodeGen](https://github.com/yonaskolb/XcodeGen)（`brew install xcodegen`）
-- 网络可达 GitHub（下载 OpenSSL 3.3.2 源码）
-
-### 步骤
-
-```bash
-# 1. 构建 OpenSSL 静态库（产物输出到 Vendor/openssl/{include,lib}，CI 已缓存此目录）
+~~~bash
+brew install xcodegen openssl@3
 bash scripts/build-openssl.sh
-
-# 2. 生成 Xcode 工程
 xcodegen generate
+bash scripts/build-ios.sh -sdk iphoneos -destination 'generic/platform=iOS' \
+  -configuration Release -derivedDataPath build/device CODE_SIGNING_ALLOWED=NO build
+mkdir -p build/staging/Payload
+cp -R "build/device/Build/Products/Release-iphoneos/IPA GaN.app" build/staging/Payload/
+(cd build/staging && zip -qr ../IPA-GaN-unsigned.ipa Payload)
+python3 scripts/verify-ipa.py build/IPA-GaN-unsigned.ipa
+~~~
 
-# 3. 用 Xcode 打开 IPA Manager.xcodeproj，选真机运行；
-#    或命令行构建（与 CI 相同，产物为未签名 IPA）：
-xcodebuild -project "IPA Manager.xcodeproj" \
-  -scheme "IPA Manager" \
-  -sdk iphoneos \
-  -destination 'generic/platform=iOS' \
-  -configuration Release \
-  -derivedDataPath build/device \
-  CODE_SIGNING_ALLOWED=NO \
-  MARKETING_VERSION="1.0.0" \
-  CURRENT_PROJECT_VERSION="1" \
-  build
-```
+在本地运行测试前，用本次生成的 IPA 和一次性测试证书准备模拟器输入。测试会向模拟器的钥匙串和文档目录写入临时数据，建议使用空白模拟器。
 
-### OpenSSL 构建约束（勿改动）
+~~~bash
+export PATH="$(brew --prefix openssl@3)/bin:$PATH"
+python3 scripts/make-signing-fixtures.py build/IPA-GaN-unsigned.ipa
+xcrun simctl list devices available
+# 用上面列出的 iPhone 模拟器 UDID 替换 SIMULATOR_ID
+bash scripts/build-ios.sh -destination "id=SIMULATOR_ID" -configuration Debug \
+  -parallel-testing-enabled NO ONLY_ACTIVE_ARCH=YES test
+~~~
 
-- 固定 OpenSSL 3.3.2，静态库（`no-shared`）；
-- **不启用 legacy provider、不 install providers.h**（本工程不 include 它，避免链接触发缺失头文件）；
-- 仅 iOS 真机 arm64（`ios64-xcrun`）；测试/示例/应用禁用（`no-tests no-apps`）；
-- **仅构建 libcrypto**（3.x 的 Makefile 无 `build_libcrypto` 目标，脚本实际执行 `make build_generated` + `make libcrypto.a`）：全库无任何 SSL_*/TLS_* 调用，不构建也不链接 libssl（工程链接项只有 `libcrypto-device.a`），节省约 25-30% 编译时间；
-- 构建脚本 `scripts/build-openssl.sh` 为本地与 CI 共用入口；CI 的 OpenSSL 缓存 key 由 `hashFiles('scripts/build-openssl.sh')` 随脚本内容自动失效（脚本内容变化即自动换 key 重建），仅当脚本内容未变而需要强制重建时才手动修改 key 后的 `-v2` 后缀。
+## 持续集成与发布
 
-## 持续集成（CI）
+1. 每次更新先核对最新正式版和可用的 [Actions #214](https://github.com/wfygefjgd1-eng/IPA-Manager/actions/runs/46136665864) 的提交历史。历史标签 v1.0.214 来自另一条分支。
+2. GitHub Actions 构建未签名的 iOS 设备包，校验版本、图标、文档注册、App Group 和两个扩展。模拟器负责测试首页与各标签页导航、关于窗口、IPA 和 ZIP 导入、旧数据读取、下载进度、证书、重签名、安装清单和本地传输。
+3. 在 project.yml 中设置版本和构建号，更新 RELEASE_NOTES.md。发布分支检查通过后，在同一提交推送匹配的版本标签。标签触发的新构建及测试全部通过后，工作流发布未签名 IPA 和 SHA-256 文件。
+4. 发布后下载附件，运行以下命令。真机仍需验证实际证书信任、系统分享、后台运行与最终安装。
 
-- 推送 `main` 分支自动触发 GitHub Actions（`.github/workflows/build.yml`）：macos-15 + Xcode 16.x 构建未签名 IPA，产物上传为 Actions Artifact（`IPA-Manager-Build`，保留 14 天）。
-- 版本号自动跟随运行号：`1.0.<run_number>`（构建号 = run number）。
-- OpenSSL 产物按脚本哈希缓存（key `openssl-ios-*`），命中时跳过重新编译，显著缩短构建时间。
-- 产物需自行签名后在设备安装（App 不支持自签安装流程，供应链上保持旁路）。
-
-### 发布流程
-
-- 构建成功后，未签名 IPA 作为 Actions Artifact 上传（保留 14 天；Artifact 页面入口在 Actions 运行记录页底部）。
-- 正式发布由人工完成：在 Actions 运行记录页底部打开 Artifact 页面，下载 `IPA-Manager-v1.0.<run_number>-unsigned.ipa`，然后用 `gh release create` 创建 Release 并上传 IPA：
-
-    ```bash
-    gh release create v1.0.<run_number> \
-      IPA-Manager-v1.0.<run_number>-unsigned.ipa \
-      --title "v1.0.<run_number>" \
-      --notes "未签名 IPA：请用 IPA Manager 导入自有证书签名后安装"
-    ```
-
-- Release 版本号固定为 `v1.0.<run_number>`（与构建号一一对应）；发布物为未签名 IPA，需导入 IPA Manager 用自有证书签名后安装到设备。
+~~~bash
+shasum -a 256 -c IPA-GaN-unsigned.ipa.sha256
+python3 scripts/verify-ipa.py IPA-GaN-unsigned.ipa
+~~~
 
 ### 版本历史
 
+- **v1.0.219** 基于可用的 #214 恢复完整功能，保留 IPA GaN 名称。修复 218 签名打包失败，补回双扩展和下载恢复，同步列表按行刷新、元数据复用和旧版数据兼容。发布前新增设备包重签与传输测试。
 - **v1.0.213**（进度弹窗打磨 + 设置页精简 + 审查修复版）：① **一条龙进度弹窗（胶囊卡）底行避让**：胶囊圆弧在底行两端收得最窄，此前左下角步骤指示器底角距卡边仅约 5pt、右下角用时胶囊底角仅约 2pt，视觉上像要溢出药丸——底行整行让出 6pt，左下角内容右移一点、右侧用时胶囊离开圆弧，两端都留出呼吸感。② **弹窗字体精致化**：用时胶囊改 SF Rounded 圆角体 + semibold + 等宽数字（0.1s 跳动不再抖动宽度），圆环百分比与步骤指示器文字同套圆角设计。③ **设置页移除「查看分享投递日志」入口**：DeliveryLogView 查看页整体下线，AppState 的投递日志 UI 快照同步死代码一并清理；投递日志记录本身（ExternalDeliveryJournal）继续持久化，内容照常输出在「收集全部错误并导出」诊断报告的「外部投递追踪」章节，收集错误功能不受影响。④ **首页多选证书只导入最后一个的修复**：多选一次选入 2 个及以上 p12/pfx 时，旧版单槽位 `pendingCertURL` 在 `forEach` 里被后一个覆盖，只有最后一个弹密码框、其余证书无声丢失——改为证书队列，密码框逐个弹出（导入或取消后出队，队列仍有剩余时延迟重弹，规避「边 dismiss 边 present」被 UIKit 丢弃的同源问题）。⑤ **下载任务持久化移出主线程**：旧版每 5 秒进度节流在主线程同步 JSON 编码整张任务表（暂停任务带数百 KB base64 resumeData），长下载期间主线程周期性卡顿——快照在主线程取、编码与写入移至专用串行队列（写入顺序不变，崩溃恢复语义不变；UserDefaults 线程安全），存储层改按调用建 JSONEncoder 消除共享实例跨线程竞态。⑥ **本地安装服务器泄漏兜底**：前台驻留场景（关闭「签名后自动返回桌面」后用户留在 App 内不再切后台）没有回前台的清理点，安装放弃后全接口明文监听器与待发 IPA 无主残留——保活超时放弃安装的分支现在与回前台 AppDelegate 同参（活动窗 240s）兜底停服务器，判定期间恰有新活动则顺延重查，绝不错杀进行中的安装。⑦ 续传内容不一致的整包重下序列与 `retryDownload` 逐字段重复的 25 行内联拷贝去重（两处脆弱的崩溃恢复语义不再各自漂移），无调用的 `cleanupExtractDirs(matching:)` 与 `ExtractedDirectoryCleaner.cleanup(matching:)` 死代码删除。
 - **v1.0.211**（证书续期后默认选择自动接管版）：修复「证书用了 6–7 天后，签名能成功，但 iOS 安装提示『无法验证其完整性』；删掉证书重新导入又好了」的根因。**根因不在签名算法，而在默认证书/描述文件的选中状态**：① 证书页此前被改成纯展示卡片，用户无法手动设置默认，而自动签名失败时却提示「请先在证书页设置默认证书」；② 导入续期后的新证书/新描述文件时，`addCertificate`/`addProfile` 只在默认项为空或同一记录被替换时才更新默认——旧证书、旧描述文件会一直占着默认位。旧证书即使本地仍显示「有效」，也可能已被苹果吊销（离线无法判定）；而 zsign 在只拿到私钥时会使用**描述文件内嵌的 DeveloperCertificates** 签名，旧描述文件里的证书过期/吊销后，签出的包就会被系统拒装。用户只能靠「删除旧证书」触发重选，这正是「删掉重导才好」的现场。修复：① 证书/描述文件卡片恢复「点按设为默认」（仅有效项，标题栏有提示）；② 新增 `ensureValidSigningDefaults`，在启动、导入、自动签名入队/出队、一键签名前自动切到**最新签发且有效**的同 Team 证书+描述文件，并 toast 说明切换；③ 导入新证书按签发时间判断是否接管，重导更旧的备份证书不会顶掉新证书；④ 描述文件优先按创建时间接管（补发的描述文件有效期可能更短），并识别「描述文件创建早于证书签发」这种不可能包含新证书的组合；⑤ 证书去重增加身份指纹（Team + CN + 生效/到期），p12 换密码/重新加密后重复导入不再产生重复记录；⑥ 删除默认证书/描述文件后立即重选最新有效项。说明：免费 Apple ID 的证书/描述文件本身只有 7 天有效期，到期必须使用新签发的材料；本版保证新证书包导入后自动接管，不再需要手动删除旧证书。若新证书本身已被苹果吊销，仍需向签发方重新申请。
 - **v1.0.209**（链路审查修复 + Bundle ID 编辑器改进版）：在 v1.0.206 修好「改名后签出旧名」之后做了一轮全链路审查，修复 6 处会实际影响用户的隐患：① 签名成功即置 `signedOutputPath`，`liveApp` 立即以签名产物为准，堵住「签完瞬间点安装发出未签名源包」的窗口；② 签名完成回调按 `signedPath` 匹配导入记录并同步 `isSigned`，从「已签应用」列表重签后首页状态一致；③ 手动改名后重新导入同一个 IPA，去重改用**磁盘文件真实 Bundle ID** 比对（记录值可能已被用户改过），避免同一文件白占两份 GB 级副本；④ 重导入去重顺序改为「同文件路径优先并保留用户改的名字」→「同 bundleID」→ 新增，避免改名被重导入弄丢；⑤ `installApp` 优先安装 `signedPath` 并校验文件存在，产物被清理时明确报错，不再静默安装源包；⑥ 签名源文件保持详情页当前指向（从已签列表进入即签名产物，源文件清理后仍可重签），仅从最新导入记录借用 Bundle ID。编辑器改进：新增「包内当前 Bundle ID」展示（轻量读取 IPA 内真实 `CFBundleIdentifier`，与本机记录分开标注，改过多次后原值不再失真）与「恢复为包内当前值」一键恢复按钮；读取失败只省略该行不阻断编辑；底部明确提示「以新 ID 安装为独立应用，不覆盖原应用」。签名完成弹窗继续显示「签名包 Bundle ID：实际值」。
@@ -149,7 +129,7 @@ Sources/
   CertificateManager/   证书/描述文件/keychain 管理、证书 zip 包导入
   SigningEngine/        签名引擎（zsign + Security framework 双路径）
   DownloadManager/      下载管理（断点续传、恢复、回填）
-  Installer/            本地 HTTP 服务器、TLS 身份、itms-services 安装
+  Installer/            本地 HTTP 服务器、后台保活、itms-services 安装
   IPAParser/            IPA/ZIP 解析、Info.plist 与图标提取
   ProvisioningManager/  描述文件解析（含 ProvisionedDevices）
   Models/               数据模型
@@ -160,6 +140,9 @@ Vendor/
   openssl/              OpenSSL 静态库（构建脚本产物，不入库）
 scripts/
   build-openssl.sh      OpenSSL 构建脚本（本地 + CI 共用）
+  build-ios.sh          Xcode 构建与回归测试
+  verify-ipa.py         发布包结构与版本校验
+Tests/                  iOS 模拟器测试
 .github/workflows/
   build.yml             iOS 构建流水线
 ```
@@ -167,7 +150,7 @@ scripts/
 ## 安全说明
 
 - 证书与描述文件由用户自行导入并保存在设备 Keychain / Documents 中；仓库不包含任何内置证书（bundled.p12 / bundled.mobileprovision 已移除）。
-- 本地 HTTP 服务器仅在安装会话期间监听，仅提供本机签名产物，不对外网开放。
+- 本地 HTTP 服务器在安装会话期间监听网络接口，安装清单使用回环地址。请仅在可信网络上安装。
 - 下载/解压链路带有路径穿越（zip-slip）防御与文件名净化。
 - 所有错误信息为中文具体描述；诊断报告一次包含全部错误，供定位问题。
 

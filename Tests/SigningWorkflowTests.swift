@@ -42,6 +42,13 @@ final class SigningWorkflowTests: XCTestCase {
             }
         }
         defer { manager.deleteCertificate(certificate) }
+        let duplicate: CertificateInfo = try await withCheckedThrowingContinuation { continuation in
+            manager.importCertificate(from: p12, password: "offline-test") {
+                continuation.resume(with: $0)
+            }
+        }
+        XCTAssertEqual(duplicate.keychainIdentifier, certificate.keychainIdentifier)
+        XCTAssertEqual(duplicate.passwordKeychainIdentifier, certificate.passwordKeychainIdentifier)
         XCTAssertEqual(manager.readPassword(for: certificate), "offline-test")
         let profileURL = try fixture("qa.mobileprovision")
         let profile = try ProvisioningManager.shared.importProfile(from: profileURL)
@@ -111,5 +118,30 @@ final class SigningWorkflowTests: XCTestCase {
         let (contents, ipaResponse) = try await session.data(from: payload)
         XCTAssertEqual((ipaResponse as? HTTPURLResponse)?.statusCode, 200)
         XCTAssertEqual(contents, try Data(contentsOf: package))
+        try await checkDownload(from: payload, expected: contents)
+    }
+
+    /// 使用真实 URLSession 走下载、立即暂停/恢复、文件校验和删除，不调用系统安装器。
+    @MainActor
+    private func checkDownload(from url: URL, expected: Data) async throws {
+        let downloads = DownloadManager.shared
+        let previous = downloads.onDownloadComplete
+        defer { downloads.onDownloadComplete = previous }
+        let finished = expectation(description: "Local IPA downloaded after resume")
+        downloads.onDownloadComplete = { _ in finished.fulfill() }
+        let referer = "https://example.org/downloads"
+        var created: DownloadTask?
+        downloads.startDownload(urlString: url.absoluteString, referer: referer) { created = $0 }
+        let id = try XCTUnwrap(created?.id)
+        defer { downloads.cancelDownload(id: id) }
+        downloads.pauseDownload(id: id)
+        XCTAssertEqual(downloads.taskModels[id]?.status, .paused)
+        downloads.resumeDownload(id: id)
+        await fulfillment(of: [finished], timeout: 20)
+        let task = try XCTUnwrap(downloads.taskModels[id])
+        XCTAssertEqual(task.status, .completed, task.error ?? "Incomplete")
+        XCTAssertEqual(task.referer, referer)
+        XCTAssertEqual(task.progress, 1)
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: task.destinationPath)), expected)
     }
 }

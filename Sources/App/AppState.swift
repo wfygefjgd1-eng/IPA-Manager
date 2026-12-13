@@ -413,18 +413,9 @@ final class AppState: ObservableObject {
         let total = progressContext?.total ?? 1
         let fileName = url.lastPathComponent
 
-        // 后台闭包要读 importedApps 做同名冲突判断：先取一份主线程快照。
-        // Swift Array 非线程安全——旧实现直接在后台队列遍历 @Published 数组，
-        // 与主线程（删除应用 / 另一条导入完成时 append/替换）并发读写，
-        // 可能读到 CoW 中间态直接崩溃。
-        let importedAppsSnapshot: [AppInfo]
-        if Thread.isMainThread {
-            importedAppsSnapshot = importedApps
-        } else {
-            importedAppsSnapshot = DispatchQueue.main.sync { importedApps }
-        }
-
         importQueue.async {
+            // 进入串行队列后再取快照，确保能看到上一项刚回写的导入记录。
+            let importedAppsSnapshot = DispatchQueue.main.sync { self.importedApps }
             // 初始进度放在串行块内：排队中的导入不会立刻顶掉正在进行的导入的
             // 进度卡（前一个导入完成后进度清空，下一个导入开始时再亮卡）。
             self.updateImportProgress(fileName: fileName, index: index, total: total, phase: "准备导入…")
@@ -440,15 +431,11 @@ final class AppState: ObservableObject {
                     url.stopAccessingSecurityScopedResource()
                 }
             }
-            // destination 声明在 do 外，便于解析失败时清理可能残留的半成品文件；
-            // destinationCreatedByThisImport 标记 destination 是否由本次导入写入：
-            // 同 bundleID 重导入覆盖时 destination 可能仍是旧文件，失败清理绝不能误删旧文件。
-            // 关键防御：destination 初值用"绝对不可能与磁盘旧文件重名"的占位路径
-            //（含 UUID + .tmp- 前缀），即便 catch 块误判 destinationCreatedByThisImport
-            // 也只会删掉自己的临时文件，绝不会误删同名旧文件。
-            var destination = self.fileManager.directoryURL(.ipa)
-                .appendingPathComponent(".tmp-import-\(UUID().uuidString).ipa")
-            var destinationCreatedByThisImport = false
+            // 只清理这次创建的临时文件，绝不删除用户直接从资料库选中的原件。
+            var temporaryFile: URL?
+            defer {
+                if let temporaryFile { try? FileManager.default.removeItem(at: temporaryFile) }
+            }
             do {
                 // zip 输入先统一转换为标准 .ipa（含内嵌 .ipa 提取、.app 重打包为 Payload）：
                 // 入库后 app.path 一定指向可签名的 .ipa。不含 .app/.ipa 的 zip（如证书包）
@@ -465,91 +452,26 @@ final class AppState: ObservableObject {
                 } else {
                     importURL = url
                 }
-                destination = self.fileManager.directoryURL(.ipa).appendingPathComponent(importURL.lastPathComponent)
-
-                // 转换得到的 .ipa 已直接输出到 .ipa 目录（importURL 即 destination），
-                // 跳过复制，避免删掉源文件；此时 destination 是本次导入产生的产物
-                if importURL.path != destination.path {
-                    // 同名冲突处理（数据安全）：目标已存在时——
-                    // 1) 若已有记录正是同 bundleID（重复导入同一应用）：直接覆盖，记录同步更新；
-                    // 2) 若已存在但归属其它 bundleID（或无可查记录）：改用唯一后缀名，
-                    //    绝不覆盖可能仍被其它记录引用的旧文件（旧记录 path 会指向被替换文件，
-                    //    出现“元数据与磁盘内容错配”）。
-                    var isSameApp = false
-                    if FileManager.default.fileExists(atPath: destination.path) {
-                        let existing = importedAppsSnapshot.first { $0.path == destination.path }
-                        // 用【磁盘上现有文件】的真实 bundleID 比对，而不是记录里的 bundleID：
-                        // 手动模式允许改记录中的 Bundle ID，改过后记录值 ≠ 文件真实值；若仍按
-                        // 记录值比对，重导入同一个 IPA 会被误判成"另一个应用"，白占一份 GB 级
-                        // 副本（新旧两份相同的 IPA 并存，记录也重复）。
-                        let newBundleID = self.parser.lightweightAppInfo(from: importURL)?.bundleID
-                        let existingBundleID = existing.flatMap {
-                            self.parser.lightweightAppInfo(from: URL(fileURLWithPath: $0.path))?.bundleID
-                        }
-                        isSameApp = existing != nil
-                            && newBundleID != nil
-                            && existingBundleID == newBundleID
-                        if !isSameApp {
-                            let base = destination.deletingPathExtension().lastPathComponent
-                            var candidate = self.fileManager.directoryURL(.ipa)
-                                .appendingPathComponent("\(base)-\(UUID().uuidString.prefix(8)).ipa")
-                            // 二次保险：唯一后缀仍可能碰撞（理论上不可能），存在则继续加随机
-                            while FileManager.default.fileExists(atPath: candidate.path) {
-                                candidate = self.fileManager.directoryURL(.ipa)
-                                    .appendingPathComponent("\(base)-\(UUID().uuidString.prefix(8)).ipa")
-                            }
-                            destination = candidate
-                        }
-                    }
-                    // 阶段：复制到 IPA 目录（权重 60~80%）
-                    // 文件选择器 Copy 模式的产物是系统代拷进本 App tmp 的副本（详见
-                    // isPickerInboxTmpCopy）：摄取走同卷 rename 级 moveItem——GB 级
-                    // IPA 旧实现要再整份 copyItem 一遍（"复制文件…"因此是导入时长
-                    // 最长的一段），move 后这段几乎消失；其余来源仍走完整复制。
-                    self.updateImportProgress(fileName: fileName, index: index, total: total, phase: "复制文件…", progress: ProgressWeight.copyProgress)
-                    if isSameApp {
-                        // 同 bundleID 重复导入（数据安全）：绝不“先删旧文件再拷”——
-                        // 复制失败会让旧文件永久丢失、旧记录悬空。改为先复制新文件到
-                        // 临时名，完整成功后移除旧文件并换位；任何一步失败旧文件仍在。
-                        let tempURL = self.fileManager.directoryURL(.ipa)
-                            .appendingPathComponent(".tmp-\(UUID().uuidString)-\(destination.lastPathComponent)")
-                        do {
-                            if Self.isPickerInboxTmpCopy(importURL) {
-                                try Self.ingestPickerTmpCopy(from: importURL, to: tempURL)
-                            } else {
-                                try FileManager.default.copyItem(at: importURL, to: tempURL)
-                            }
-                        } catch {
-                            // 复制失败：旧文件原封未动，删掉临时残留后抛错
-                            try? FileManager.default.removeItem(at: tempURL)
-                            throw error
-                        }
-                        // 新文件已完整落盘，此时才移除旧文件并换位
-                        try? FileManager.default.removeItem(at: destination)
-                        do {
-                            try FileManager.default.moveItem(at: tempURL, to: destination)
-                        } catch {
-                            // 极罕见：换位失败时旧文件已删，尽力把新文件恢复到目标位置
-                            try? FileManager.default.moveItem(at: tempURL, to: destination)
-                            throw error
-                        }
+                let folder = self.fileManager.directoryURL(.ipa)
+                var destination = folder.appendingPathComponent(importURL.lastPathComponent)
+                let needsCopy = importURL.path != destination.path
+                if needsCopy {
+                    // 始终先暂存，解析成功后才提交。文件选择器的同卷副本仍然只做移动。
+                    self.updateImportProgress(fileName: fileName, index: index, total: total,
+                                              phase: "复制文件…", progress: ProgressWeight.copyProgress)
+                    let stage = folder.appendingPathComponent(".tmp-import-\(UUID().uuidString)")
+                        .appendingPathExtension(importURL.pathExtension)
+                    temporaryFile = stage
+                    if Self.isPickerInboxTmpCopy(importURL) {
+                        try Self.ingestPickerTmpCopy(from: importURL, to: stage)
                     } else {
-                        if Self.isPickerInboxTmpCopy(importURL) {
-                            try Self.ingestPickerTmpCopy(from: importURL, to: destination)
-                        } else {
-                            try self.fileManager.copyItem(from: importURL, to: destination)
-                        }
+                        try FileManager.default.copyItem(at: importURL, to: stage)
                     }
+                } else if importURL.path != url.path {
+                    // ZIP 转换已经生成了唯一的新 IPA，解析失败时可以清理。
+                    temporaryFile = importURL
                 }
-                // 走到这里 destination 必为本次导入写入/产生的文件（复制分支成功后，
-                // 或 skip-copy 分支的转换产物），失败清理时才允许删除它
-                destinationCreatedByThisImport = true
-                // 阶段：解压 IPA 并解析 Info.plist / 提取图标。
-                // - 直接导入 .ipa：上一阶段（解压转换 0~60%/复制 60~80%）被跳过，
-                //   进度不应一下子跳到 80%。这里让"解析中"（整包解压，最耗时）从
-                //   5% 起步，按真实解压字节平滑涨到 98%：5% → 10% → 20% … → 90% → 98%。
-                // - zip 导入：解压转换已占 0~60%、复制 60~80%，解析第 2 次解压较快，
-                //   保持 80~95% 权重（parseAppInfo 的 progress 映射到该区间）。
+                let parseURL = temporaryFile ?? importURL
                 let isDirectIPA = url.pathExtension.lowercased() == "ipa"
                 if isDirectIPA {
                     self.updateImportProgress(fileName: fileName, index: index, total: total, phase: "解析中…", progress: ProgressWeight.parseStartDirect)
@@ -557,15 +479,13 @@ final class AppState: ObservableObject {
                     self.updateImportProgress(fileName: fileName, index: index, total: total, phase: "解析中…", progress: ProgressWeight.parseStartZip)
                 }
                 var app: AppInfo
-                let parsedRootURL: URL?
-                if isDirectIPA, let light = self.parser.lightweightParsedAppInfo(from: destination) {
-                    // 轻量解析（中央目录直读 Info.plist + 图标，毫秒级）：直连
-                    // .ipa 导入不再为读元数据整包解压一份 GB 级副本（本次解压目录
-                    // 旧版要等解析完成才删）。失败自动落回整包解析，最坏 = 旧行为。
+                let parsedRootURL: URL
+                if parseURL.pathExtension.lowercased() == "ipa", let light = self.parser.lightweightParsedAppInfo(from: parseURL) {
+                    // ZIP 转成 IPA 后也走轻量解析，避免再整包解压一次。
                     app = light.info
                     parsedRootURL = light.workDir
                 } else {
-                    let parsed = try self.parser.parseAppInfoWithRoot(fileURL: destination, progress: { p in
+                    let parsed = try self.parser.parseAppInfoWithRoot(fileURL: parseURL, progress: { p in
                         if isDirectIPA {
                             // .ipa 直接导入：5% → 98% 线性映射解压字节
                             self.updateImportProgress(fileName: fileName, index: index, total: total, phase: "解析中…", progress: ProgressWeight.parseStartDirect + p * ProgressWeight.parseRangeDirect)
@@ -577,25 +497,30 @@ final class AppState: ObservableObject {
                     app = parsed.info
                     parsedRootURL = parsed.rootURL
                 }
-                // skip-copy 分支唯一后缀保护：转换产物已直接写入 destination，但该路径若
-                // 已被其它 bundleID 的记录引用（如旧记录指向已丢失的文件、或转换输出恰好
-                // 撞上残留同名文件），把产物改名到唯一后缀，杜绝新旧两条记录指向同一文件。
-                if importURL.path == destination.path {
-                    if let existing = importedAppsSnapshot.first(where: { $0.path == destination.path }),
-                       existing.bundleID != app.bundleID,
-                       FileManager.default.fileExists(atPath: destination.path) {
-                        let base = destination.deletingPathExtension().lastPathComponent
-                        var candidate = self.fileManager.directoryURL(.ipa)
-                            .appendingPathComponent("\(base)-\(UUID().uuidString.prefix(8)).ipa")
-                        while FileManager.default.fileExists(atPath: candidate.path) {
-                            candidate = self.fileManager.directoryURL(.ipa)
-                                .appendingPathComponent("\(base)-\(UUID().uuidString.prefix(8)).ipa")
+                defer { try? FileManager.default.removeItem(at: parsedRootURL) }
+                let previous = importedAppsSnapshot.first { $0.path == destination.path }
+                if needsCopy {
+                    // 手动编辑的 Bundle ID 只改记录。重导入同一应用时比对原件的实际 ID，
+                    // 成功后原子换位，避免先删后拷造成原件丢失。
+                    let exists = FileManager.default.fileExists(atPath: destination.path)
+                    let sameApp = previous != nil && exists && !app.bundleID.isEmpty
+                        && self.parser.lightweightAppInfo(from: destination)?.bundleID == app.bundleID
+                    if sameApp {
+                        _ = try FileManager.default.replaceItemAt(destination, withItemAt: parseURL)
+                    } else {
+                        if exists || previous != nil {
+                            let base = importURL.deletingPathExtension().lastPathComponent
+                            destination = folder.appendingPathComponent("\(base)-\(UUID().uuidString).ipa")
                         }
-                        try FileManager.default.moveItem(at: destination, to: candidate)
-                        destination = candidate
-                        Logger.info("转换产物与既有记录冲突，已改名: \(destination.lastPathComponent)")
+                        try FileManager.default.moveItem(at: parseURL, to: destination)
                     }
+                } else if importURL.path != url.path, let previous, previous.bundleID != app.bundleID {
+                    // 新转换产物可能与一条文件已丢失的旧记录重名。
+                    let base = importURL.deletingPathExtension().lastPathComponent
+                    destination = folder.appendingPathComponent("\(base)-\(UUID().uuidString).ipa")
+                    try FileManager.default.moveItem(at: importURL, to: destination)
                 }
+                temporaryFile = nil
                 app.path = destination.path
                 // 待签名图标持久化：parseAppInfo 返回的 iconPath 是本次解压目录
                 // （Extracted/<baseName>/）内的 .app 内部路径，而每次解析都会解压并整体
@@ -615,13 +540,8 @@ final class AppState: ObservableObject {
                    ) {
                     app.iconPath = stablePath
                 }
-                // 解析与图标提取完成后，本次解析产生的临时/解压目录已无用：
-                // 整包路径是 Extracted/<base>-<uuid>（数百 MB~数 GB 的完整副本），
-                // 轻量路径是 tmp 里的 Info.plist/图标中转目录，统一用后即清。
-                if let parsedRootURL = parsedRootURL {
-                    try? FileManager.default.removeItem(at: parsedRootURL)
-                }
-                DispatchQueue.main.async {
+                DispatchQueue.main.async { [app, destination] in
+                    var app = app
                     // 去重顺序：
                     // ① 同文件路径（手动模式改过 Bundle ID 的记录：解析值是文件真实
                     //    原名、记录值是用户改的名字，两者不同，但磁盘上是同一个 IPA）
@@ -631,9 +551,9 @@ final class AppState: ObservableObject {
                     // ③ 都不中 → 新增。
                     if let index = self.importedApps.firstIndex(where: { $0.path == destination.path }) {
                         let editedBundleID = self.importedApps[index].bundleID
-                        var merged = app
-                        if !editedBundleID.isEmpty { merged.bundleID = editedBundleID }
-                        self.importedApps[index] = merged
+                        app.id = self.importedApps[index].id
+                        if !editedBundleID.isEmpty { app.bundleID = editedBundleID }
+                        self.importedApps[index] = app
                     } else if !app.bundleID.isEmpty,
                        let index = self.importedApps.firstIndex(where: { $0.bundleID == app.bundleID }) {
                         self.importedApps[index] = app
@@ -654,15 +574,6 @@ final class AppState: ObservableObject {
                 }
             } catch {
                 DispatchQueue.main.async {
-                    // 复制/解析失败时，清理本次导入可能残留的半成品文件。
-                    // 仅删除由本次导入写入的文件（destinationCreatedByThisImport）：
-                    // 同 bundleID 覆盖场景失败时 destination 仍是旧文件，绝不能误删
-                    //（否则旧记录悬空、旧文件丢失）。
-                    if destinationCreatedByThisImport,
-                       FileManager.default.fileExists(atPath: destination.path) {
-                        try? FileManager.default.removeItem(at: destination)
-                    }
-                    // 导入失败：同样清除进度，错误提示走既有逻辑
                     self.clearImportProgress()
                     // 失败落投递追踪：与选择器回调遥相呼应——"点开没导入"排障时
                     // 有一条链可以核对（回调到达 ⇒ 导入失败/未回调 = 断点在此之前）
@@ -1875,11 +1786,13 @@ final class AppState: ObservableObject {
     /// 218 只写 Documents/IPA，不维护 214 的导入记录。仅补齐缺失的文件，
     /// 不覆盖手动改名、签名状态或原文件，也不触发自动签名与安装。
     private func recoverUnindexedImports() {
+        guard !store.hasCheckedLegacyImports else { return }
         let known = Set(importedApps.map(\.path))
         importQueue.async {
             let recovered = Self.unindexedImports(in: self.fileManager.contents(of: .ipa), excluding: known)
-            guard !recovered.isEmpty else { return }
             DispatchQueue.main.async {
+                // 迁移只做一次，避免每次启动把之后因去重而移出列表的老包重新加入。
+                defer { self.store.hasCheckedLegacyImports = true }
                 var paths = Set(self.importedApps.map(\.path))
                 let additions = recovered.filter {
                     paths.insert($0.path).inserted && FileManager.default.fileExists(atPath: $0.path)

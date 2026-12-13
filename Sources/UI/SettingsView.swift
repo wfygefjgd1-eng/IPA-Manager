@@ -95,6 +95,7 @@ struct SettingsView: View {
                             subtitle: "版本 \(Self.currentVersion)"
                         )
                     }
+                    .accessibilityIdentifier("settings.about")
                     .rowCard()
                 } header: {
                     sectionHeader(icon: "info.circle", title: "关于")
