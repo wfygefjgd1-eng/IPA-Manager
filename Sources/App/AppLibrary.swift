@@ -67,9 +67,9 @@ struct AppLibrary {
         let cache = cacheFolder(for: destination, directory: directory)
         let record = cache.appendingPathComponent("metadata.json")
         let icon = cache.appendingPathComponent("icon")
-        let attrs = try manager.attributesOfItem(atPath: source.path)
-        let size = (attrs[.size] as? NSNumber)?.int64Value
-        let modified = attrs[.modificationDate] as? Date
+        let attributes = try source.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+        let size = attributes.fileSize.map { Int64($0) }
+        let modified = attributes.contentModificationDate
         if source.path == destination.path, let data = try? Data(contentsOf: record),
            let saved = try? JSONDecoder().decode(Metadata.self, from: data),
            saved.size == size, saved.modified == modified,
@@ -83,7 +83,7 @@ struct AppLibrary {
         let temp = cache.appendingPathComponent(UUID().uuidString)
         try? manager.createDirectory(at: cache, withIntermediateDirectories: true)
         defer { try? manager.removeItem(at: temp) }
-        var app = try IPAParser().parseAppInfo(fileURL: source, iconURL: temp)
+        var app = try IPAParser().parseAppInfo(fileURL: source, iconURL: temp, fileSize: size)
         app.path = destination.path
         app.isSigned = directory == .signed
         if app.iconPath != nil {

@@ -4,20 +4,14 @@ struct DownloadsView: View {
     @State private var showBrowser = false
     @ObservedObject private var manager = DownloadManager.shared
 
-    private var tasks: [DownloadTask] {
-        manager.taskModels.values.sorted { $0.createdAt > $1.createdAt }
-    }
-
     var body: some View {
         NavigationView {
             Group {
-                if tasks.isEmpty {
+                if manager.items.isEmpty {
                     emptyView
                 } else {
-                    List {
-                        ForEach(tasks) { task in
-                            downloadRow(task)
-                        }
+                    List(manager.items) { item in
+                        DownloadRow(item: item)
                     }
                 }
             }
@@ -53,7 +47,13 @@ struct DownloadsView: View {
         }
     }
 
-    private func downloadRow(_ task: DownloadTask) -> some View {
+}
+
+private struct DownloadRow: View {
+    @ObservedObject var item: DownloadItem
+
+    var body: some View {
+        let task = item.task
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 VStack(alignment: .leading) {

@@ -2,7 +2,7 @@ import Foundation
 import ZIPFoundation
 
 struct IPAParser {
-    func parseAppInfo(fileURL: URL, iconURL: URL? = nil) throws -> AppInfo {
+    func parseAppInfo(fileURL: URL, iconURL: URL? = nil, fileSize: Int64? = nil) throws -> AppInfo {
         guard ["ipa", "zip"].contains(fileURL.pathExtension.lowercased()) else {
             throw AppError.operationFailed("仅支持 IPA 和 ZIP 文件")
         }
@@ -30,7 +30,7 @@ struct IPAParser {
         let plist = try InfoPlistParser(data: data)
         var app = plist.info
         app.path = fileURL.path
-        app.size = AppFileManager.shared.fileSize(at: fileURL)
+        app.size = fileSize ?? AppFileManager.shared.fileSize(at: fileURL)
         if let iconURL, let name = plist.iconName, !name.isEmpty {
             let prefix = String(entry.path.dropLast("Info.plist".count))
             let icon = archive.lazy.filter { item in
