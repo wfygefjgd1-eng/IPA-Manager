@@ -35,7 +35,7 @@ struct HomeView: View {
                 }
                 .padding()
             }
-            .navigationTitle("IPA Manager")
+            .navigationTitle("IPA GaN")
             .sheet(isPresented: $showFileImporter) {
                 DocumentPicker(
                     onPick: { _ in },
@@ -59,7 +59,7 @@ struct HomeView: View {
                                 importRemaining(recovered, startIndex: 0)
                                 return
                             }
-                            alertMessage = "文件选择器没有返回可导入的文件。这是 iOS 系统拷贝所选文件时的已知失败，文件名包含中文、空格或特殊字符时更容易发生。\n\n可以尝试：\n· 在来源位置把文件改名为纯英文，再重新选择导入\n· 或到「文件 App」把 IPA 拷入「IPA Manager」文件夹，回到本 App 会自动导入\n\n（若系统稍后才完成拷贝，本 App 会检测到并自动续导，无需重复操作。）"
+                            alertMessage = "文件选择器没有返回可导入的文件。这是 iOS 系统拷贝所选文件时的已知失败，文件名包含中文、空格或特殊字符时更容易发生。\n\n可以尝试：\n· 在来源位置把文件改名为纯英文，再重新选择导入\n· 或到「文件 App」把 IPA 拷入「IPA GaN」文件夹，回到本 App 会自动导入\n\n（若系统稍后才完成拷贝，本 App 会检测到并自动续导，无需重复操作。）"
                             showAlert = true
                             // 系统偶发"回调先空、代拷迟几秒才落盘"的异步 materialize：
                             // 稍后复查一次并自动续导。仍按 mtime 年龄过滤，绝不误吞陈旧残留；

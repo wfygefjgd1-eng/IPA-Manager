@@ -1,0 +1,73 @@
+import Combine
+import XCTest
+@testable import IPA_GaN
+
+final class UpgradeTests: XCTestCase {
+    func testMixed214And218Data() throws {
+        let decoder = JSONDecoder()
+        let encoder = JSONEncoder()
+        var task = SigningTask()
+        task.phase = "签名完成"
+        task.status = .success
+        task.outputPath = "/old/app.ipa"
+        var history = try XCTUnwrap(JSONSerialization.jsonObject(with: encoder.encode(task)) as? [String: Any])
+        history.removeValue(forKey: "phase")
+        history["log"] = [String]()
+        let oldTask = try decoder.decode(SigningTask.self, from: JSONSerialization.data(withJSONObject: history))
+        XCTAssertEqual(oldTask.id, task.id)
+        XCTAssertEqual(oldTask.outputPath, task.outputPath)
+        XCTAssertEqual(oldTask.phase, "")
+        XCTAssertEqual(try decoder.decode(SigningTask.self, from: encoder.encode(task)), task)
+
+        var profile = ProvisioningInfo()
+        profile.provisionedDevices = ["demo-device"]
+        profile.path = "/old/profile.mobileprovision"
+        var record = try XCTUnwrap(JSONSerialization.jsonObject(with: encoder.encode(profile)) as? [String: Any])
+        record.removeValue(forKey: "provisionedDevices")
+        let old = try decoder.decode(ProvisioningInfo.self, from: JSONSerialization.data(withJSONObject: record))
+        XCTAssertEqual(old.path, profile.path)
+        XCTAssertEqual(old.provisionedDevices, [])
+        XCTAssertEqual(try decoder.decode(ProvisioningInfo.self, from: encoder.encode(profile)), profile)
+
+        var paused = DownloadTask()
+        paused.status = .paused
+        paused.referer = "https://example.org/source"
+        paused.resumeData = Data([1, 2, 3])
+        XCTAssertEqual(try decoder.decode(DownloadTask.self, from: encoder.encode(paused)), paused)
+        let previous = try decoder.decode(DownloadTask.self, from: Data(#"{"status":"paused","fileName":"x.ipa"}"#.utf8))
+        XCTAssertEqual(previous.status, .paused)
+        XCTAssertNil(previous.resumeData)
+    }
+
+    @MainActor
+    func testDownloadProgressIsRowLocal() async throws {
+        let list = DownloadList()
+        var first = DownloadTask()
+        first.createdAt = Date(timeIntervalSince1970: 1)
+        first.status = .downloading
+        var second = DownloadTask()
+        second.createdAt = Date(timeIntervalSince1970: 2)
+        second.status = .paused
+        list.restore([first, second])
+        XCTAssertEqual(list.items.map(\.id), [second.id, first.id])
+        let updated = expectation(description: "Progress reached the active row")
+        var listChanges = 0
+        var inactiveChanges = 0
+        var observations = Set<AnyCancellable>()
+        list.objectWillChange.sink { listChanges += 1 }.store(in: &observations)
+        list.items[0].objectWillChange.sink { inactiveChanges += 1 }.store(in: &observations)
+        list.items[1].objectWillChange.sink { updated.fulfill() }.store(in: &observations)
+        for bytes in 1...1000 {
+            list.updateProgress(id: first.id, received: Int64(bytes), total: 2000)
+        }
+        XCTAssertEqual(list[first.id]?.progress, 0.5)
+        await fulfillment(of: [updated], timeout: 3)
+        XCTAssertEqual(listChanges, 0)
+        XCTAssertEqual(inactiveChanges, 0)
+        list.remove([first.id, second.id])
+        XCTAssertEqual(listChanges, 1)
+        XCTAssertTrue(list.items.isEmpty)
+        XCTAssertNil(list[first.id])
+        withExtendedLifetime(observations) {}
+    }
+}

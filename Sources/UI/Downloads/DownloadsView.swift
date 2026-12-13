@@ -6,8 +6,8 @@ struct DownloadsView: View {
     @State private var showBookmarks = false
     /// 从书签选中后待打开的 URL；为 nil 时浏览器加载默认主页
     @State private var initialBrowserURL: URL?
-    @State private var tasks: [DownloadTask] = []
-    @State private var timer: Timer?
+    @ObservedObject private var downloads = DownloadManager.shared.taskModels
+    private var tasks: [DownloadItem] { downloads.items }
     @State private var selectedApp: AppInfo?
     @State private var showUnrecognizedAlert = false
     @State private var unrecognizedMessage = ""
@@ -25,8 +25,8 @@ struct DownloadsView: View {
                 } else {
                     List {
                         Section {
-                            ForEach(tasks) { task in
-                                downloadRow(task)
+                            ForEach(tasks) { item in
+                                DownloadRow(item: item, content: downloadRow)
                                     .deleteDisabled(isSelecting)
                                     .listRowInsets(EdgeInsets(top: 5, leading: 16, bottom: 5, trailing: 16))
                                     .listRowSeparator(.hidden)
@@ -113,16 +113,8 @@ struct DownloadsView: View {
             } message: {
                 Text("将取消并移除全部 \(tasks.count) 个下载任务，此操作不可撤销。")
             }
-            .onAppear {
-                refreshTasks()
-                startTimer()
-            }
-            .onDisappear {
-                stopTimer()
-            }
-            .onChange(of: appState.importedApps) { _ in
-                // 自动导入完成（importedApps 更新）后立刻刷新，及时呈现可点击状态
-                refreshTasks()
+            .onReceive(downloads.$items) { items in
+                if !selectedIDs.isEmpty { selectedIDs.formIntersection(items.map(\.id)) }
             }
         }
         // 毛玻璃背景：置于 NavigationView 外层，列表/空态/导航栏区域统一一个底色，
@@ -310,7 +302,6 @@ struct DownloadsView: View {
             }
             Button(role: .destructive) {
                 DownloadManager.shared.cancelDownload(id: task.id)
-                refreshTasks()
             } label: {
                 Label("删除", systemImage: "trash")
             }
@@ -379,15 +370,11 @@ struct DownloadsView: View {
         return "\(received) / \(ByteCountFormatter.string(fromByteCount: task.totalBytes, countStyle: .file))"
     }
 
-    /// 记录任务解析出的 bundleID：回填到本地 tasks 副本（随后由 DownloadManager
-    /// 的 task 持久化保存），供后续 matchedApp 精确匹配。
+    /// 回填解析出的 bundleID，供后续 matchedApp 精确匹配。
     private func rememberResolvedTask(task: DownloadTask, app: AppInfo) {
         guard !app.bundleID.isEmpty else { return }
         var updated = task
         updated.resolvedBundleID = app.bundleID
-        if let index = tasks.firstIndex(where: { $0.id == task.id }) {
-            tasks[index] = updated
-        }
         DownloadManager.shared.updateTask(updated)
     }
 
@@ -624,9 +611,7 @@ struct DownloadsView: View {
     /// 长按 failed 任务 → 重新下载：先移除原失败任务，再以同一 URL 发起新下载。
     private func retryDownload(_ task: DownloadTask) {
         DownloadManager.shared.cancelDownload(id: task.id)
-        DownloadManager.shared.startDownload(urlString: task.url, referer: task.referer) { _ in
-            refreshTasks()
-        }
+        DownloadManager.shared.startDownload(urlString: task.url, referer: task.referer) { _ in }
     }
 
     private func statusColor(_ status: DownloadTask.Status) -> Color {
@@ -651,10 +636,7 @@ struct DownloadsView: View {
     private func deleteTasks(at offsets: IndexSet) {
         guard offsets.allSatisfy({ tasks.indices.contains($0) }) else { return }
         let ids = offsets.map { tasks[$0].id }
-        for id in ids {
-            DownloadManager.shared.cancelDownload(id: id)
-        }
-        refreshTasks()
+        DownloadManager.shared.cancelDownloads(ids: Set(ids))
     }
 
     // MARK: - 多选删除
@@ -700,50 +682,18 @@ struct DownloadsView: View {
     /// 删除勾选中的任务（只删本次勾选的，保留其余），删除后退出多选模式。
     /// 若期间任务列表被外部改动，以当前 tasks 为准重新匹配 id。
     private func deleteSelectedTasks() {
-        let selected = tasks.filter { selectedIDs.contains($0.id) }
-        guard !selected.isEmpty else { return }
-        for task in selected {
-            DownloadManager.shared.cancelDownload(id: task.id)
-        }
-        refreshTasks()
+        DownloadManager.shared.cancelDownloads(ids: selectedIDs)
         exitSelection()
     }
 
-    /// 全部清除：取消并移除所有下载任务。
     private func clearAllTasks() {
-        let all = DownloadManager.shared.snapshotTasks()
-        for task in all {
-            DownloadManager.shared.cancelDownload(id: task.id)
-        }
-        refreshTasks()
+        DownloadManager.shared.cancelDownloads(ids: Set(tasks.map(\.id)))
     }
+}
 
-    private func refreshTasks() {
-        // sheet 覆盖期间暂停轮询刷新：sheet 不会触发被覆盖视图的 onDisappear，
-        // 浏览器/详情页停留的整个期间旧实现仍每 0.5s 做快照排序 + 全量比较，
-        // 有活动下载时还在背后整表重绘。sheet 关闭后下一轮 tick 自动恢复刷新。
-        if showBrowser || showBookmarks || selectedApp != nil { return }
-        // 排序保证顺序稳定（最新任务在最上）；仅当快照确实变化时才替换数组，避免 0.5s 轮询造成无谓重绘
-        let snapshot = DownloadManager.shared.snapshotTasks()
-            .sorted { $0.createdAt > $1.createdAt }
-        if snapshot != tasks {
-            tasks = snapshot
-            // 删除/轮询后剪掉已不存在的 id：滑动删除已勾选行时 selectedIDs 残留死 id
-            // 会让"删除选中 (N)"计数虚高、全选判定错位
-            let validIDs = Set(snapshot.map { $0.id })
-            selectedIDs.formIntersection(validIDs)
-        }
-    }
+private struct DownloadRow<Content: View>: View {
+    @ObservedObject var item: DownloadItem
+    let content: (DownloadTask) -> Content
 
-    private func startTimer() {
-        stopTimer()
-        timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { _ in
-            refreshTasks()
-        }
-    }
-
-    private func stopTimer() {
-        timer?.invalidate()
-        timer = nil
-    }
+    var body: some View { content(item.task) }
 }

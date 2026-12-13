@@ -7,6 +7,10 @@ protocol InfoPlistParsing {
 
 final class InfoPlistParser {
     func parse(at url: URL) throws -> AppInfo {
+        appInfo(from: try dictionary(at: url))
+    }
+
+    func dictionary(at url: URL) throws -> [String: Any] {
         guard let data = try? Data(contentsOf: url) else {
             throw AppError.operationFailed("无法读取 Info.plist")
         }
@@ -14,19 +18,20 @@ final class InfoPlistParser {
         // 区分"合法 plist 但顶层不是字典"与"解析失败"：旧实现把前者静默降级为
         // 空字典（`as? [String: Any] ?? [:]`），产出的应用 bundleID 为空串，导入后
         // 按空 bundleID 与其它坏包互相静默覆盖。
-        let plist: [String: Any]
         do {
             let raw = try PropertyListSerialization.propertyList(from: data, options: [], format: nil)
             guard let dict = raw as? [String: Any] else {
                 throw AppError.operationFailed("Info.plist 格式异常（顶层不是字典），无法提取应用信息")
             }
-            plist = dict
+            return dict
         } catch let error as AppError {
             throw error
         } catch {
             throw AppError.operationFailed("Info.plist 解析失败: \(error.localizedDescription)")
         }
+    }
 
+    func appInfo(from plist: [String: Any]) -> AppInfo {
         var info = AppInfo()
         info.name = plist["CFBundleDisplayName"] as? String
             ?? plist["CFBundleName"] as? String
@@ -45,6 +50,10 @@ final class InfoPlistParser {
             return nil
         }
 
+        return extractIcon(from: plist, appURL: appURL)
+    }
+
+    func extractIcon(from plist: [String: Any], appURL: URL) -> String? {
         // 收集所有可能的图标名候选（多种 Info.plist 结构全部尝试，不只取 first）。
         // 关键修复点：iOS 12+ 用资源目录（asset catalog）构建的应用常只声明
         // CFBundleIconName（如 "AppIcon"）而没有 CFBundleIconFiles，此时图标

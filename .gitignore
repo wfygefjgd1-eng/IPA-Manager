@@ -43,3 +43,6 @@ Vendor/openssl/
 cb.py
 # 数据恢复调试目录（analyze.js/fixlog.js/jsonl 原始会话数据，体积 6GB+，仅本地排查用）
 _dsh_recover/
+
+# Python 工具缓存
+__pycache__/

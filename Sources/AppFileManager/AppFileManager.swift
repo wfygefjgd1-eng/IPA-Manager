@@ -24,20 +24,20 @@ final class AppFileManager {
 
     /// Documents 根目录的用户说明文件。「文件」App 只在 Documents 内存在真实文件时
     /// 才在「浏览/我的 iPhone」显示本应用入口（仅空子目录不满足显示条件）——
-    /// 新装用户 Documents 只有空的分类子目录，完全找不到「IPA Manager」文件夹。
+    /// 新装用户 Documents 只有空的分类子目录，完全找不到「IPA GaN」文件夹。
     /// 保留这个几 KB 的说明文件保证文件夹始终可见；被用户删除会在下次启动重建。
     private static let documentsReadmeFileName = "使用说明.txt"
 
     private static let documentsReadmeContent = """
-    IPA Manager 工作文件夹（随应用一起出现）
+    IPA GaN 工作文件夹（随应用一起出现）
 
-    · 把 IPA / ZIP 文件放进本文件夹（或它的子文件夹），再打开 IPA Manager 会自动导入。
+    · 把 IPA / ZIP 文件放进本文件夹（或它的子文件夹），再打开 IPA GaN 会自动导入。
     · 文件夹说明：
       IPA      未签名应用包（可在应用内签名安装）
       Signed   已签名产物
       Downloads 应用内浏览器下载的文件
       Extracted / Certificates / Profiles / Icons  应用内部使用的目录，请勿改动
-    · Inbox 是其他应用「拷贝到 IPA Manager」的收件箱，导入完成后会自动清空。
+    · Inbox 是其他应用「拷贝到 IPA GaN」的收件箱，导入完成后会自动清空。
     · 「文件」App 只有在文件夹里存在文件时才显示本应用入口，因此这里保留了一个
       说明文件，请勿删除所有文件，以免本文件夹从「我的 iPhone」中消失。
     """
@@ -65,7 +65,9 @@ final class AppFileManager {
         var isDirectory: ObjCBool = false
         if fileManager.fileExists(atPath: markerURL.path, isDirectory: &isDirectory),
            !isDirectory.boolValue {
-            return
+            // 只替换原版自带的说明，保留用户编辑过的同名文件。
+            let legacyText = Self.documentsReadmeContent.replacingOccurrences(of: "IPA GaN", with: "IPA Manager")
+            guard (try? String(contentsOf: markerURL, encoding: .utf8)) == legacyText else { return }
         }
         do {
             try Data(Self.documentsReadmeContent.utf8).write(to: markerURL, options: .atomic)

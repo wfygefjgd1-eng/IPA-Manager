@@ -1,0 +1,115 @@
+import XCTest
+import ZIPFoundation
+@testable import IPA_GaN
+
+final class SigningWorkflowTests: XCTestCase {
+    private func fixture(_ name: String) throws -> URL {
+        let folder = try XCTUnwrap(Bundle(for: Self.self).resourceURL)
+            .appendingPathComponent("SigningFixtures", isDirectory: true)
+        let file = folder.appendingPathComponent(name)
+        guard FileManager.default.fileExists(atPath: file.path) else {
+            throw AppError.fileNotFound("Run scripts/make-signing-fixtures.py first: \(name)")
+        }
+        return file
+    }
+
+    func testCertificateZIPImport() throws {
+        let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let nested = temp.appendingPathComponent("input/证书")
+        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: temp) }
+        let profile = try fixture("qa.mobileprovision")
+        let p12 = try fixture("qa.p12")
+        try FileManager.default.copyItem(at: profile, to: nested.appendingPathComponent(profile.lastPathComponent))
+        try FileManager.default.copyItem(at: p12, to: nested.appendingPathComponent("test.pfx"))
+        let zip = temp.appendingPathComponent("test.zip")
+        try FileManager.default.zipItem(at: nested.deletingLastPathComponent(), to: zip)
+        let importer = CertificateBundleImporter.shared
+        let contents = try importer.extract(from: zip)
+        defer { importer.cleanup(extractDir: contents.extractDir) }
+        XCTAssertEqual(try Data(contentsOf: XCTUnwrap(contents.p12URL)), try Data(contentsOf: p12))
+        XCTAssertEqual(try Data(contentsOf: XCTUnwrap(contents.profileURL)), try Data(contentsOf: profile))
+    }
+
+    @MainActor
+    func testDeviceIPASigningWithExtensions() async throws {
+        let p12 = try fixture("qa.p12")
+        let original = try fixture("device.ipa")
+        let manager = CertificateManager.shared
+        let certificate: CertificateInfo = try await withCheckedThrowingContinuation { continuation in
+            manager.importCertificate(from: p12, password: "offline-test") {
+                continuation.resume(with: $0)
+            }
+        }
+        defer { manager.deleteCertificate(certificate) }
+        XCTAssertEqual(manager.readPassword(for: certificate), "offline-test")
+        let profileURL = try fixture("qa.mobileprovision")
+        let profile = try ProvisioningManager.shared.importProfile(from: profileURL)
+        defer { try? FileManager.default.removeItem(atPath: profile.path) }
+        XCTAssertEqual(profile.teamID, "LOCALTEST1")
+        XCTAssertEqual(profile.status, .valid)
+        let expectedProfile = try Data(contentsOf: profileURL)
+        let state = AppState.shared
+        var app = AppInfo()
+        app.path = original.path
+        app.name = "QA"
+        let tasksBefore = state.signingTasks
+        defer {
+            state.signingTasks = tasksBefore
+            state.saveState()
+        }
+
+        for overrideID in ["", "org.example.qa"] {
+            var progress = [Double]()
+            let path: String = try await withCheckedThrowingContinuation { continuation in
+                state.signApp(app, certificate: certificate, profile: profile, bundleIDOverride: overrideID,
+                              progress: { value, _ in progress.append(value) },
+                              completion: { continuation.resume(with: $0) })
+            }
+            defer { try? FileManager.default.removeItem(atPath: path) }
+            XCTAssertEqual(state.signingTasks.last?.status, .success)
+            XCTAssertEqual(state.signingTasks.last?.outputPath, path)
+            XCTAssertEqual(progress.last, 1.0)
+            XCTAssertEqual(progress.filter { $0 == 1.0 }.count, 1)
+            XCTAssertTrue(progress.contains { $0 >= 0.85 && $0 < 1 })
+            let archive = try Archive(url: URL(fileURLWithPath: path), accessMode: .read)
+            func read(_ entryPath: String) throws -> Data {
+                let entry = try XCTUnwrap(archive[entryPath], "Missing \(entryPath)")
+                var bytes = Data()
+                let crc = try archive.extract(entry) { bytes.append($0) }
+                XCTAssertEqual(crc, entry.checksum)
+                return bytes
+            }
+            let identifier = overrideID.isEmpty ? "com.ipamanager.app" : overrideID
+            let root = "Payload/IPA GaN.app/"
+            for (suffix, folder) in [("", root), (".Share", root + "PlugIns/IPA GaN Share.appex/"),
+                                      (".Action", root + "PlugIns/IPA GaN Action.appex/")] {
+                let info = try PropertyListSerialization.propertyList(from: read(folder + "Info.plist"), format: nil)
+                XCTAssertEqual((info as? [String: Any])?["CFBundleIdentifier"] as? String, identifier + suffix)
+                XCTAssertEqual(try read(folder + "embedded.mobileprovision"), expectedProfile)
+                XCTAssertFalse(try read(folder + "_CodeSignature/CodeResources").isEmpty)
+            }
+        }
+    }
+
+    func testInstallTransfer() async throws {
+        let package = try fixture("device.ipa")
+        let server = LocalInstallServer.shared
+        let base = try server.start(ipaLocalURL: package)
+        defer { server.stop() }
+        XCTAssertEqual(base.host, "127.0.0.1")
+        let payload = base.appendingPathComponent("含 空格.ipa")
+        let info = try XCTUnwrap(IPAParser().lightweightAppInfo(from: package))
+        let manifest = Installer.shared.generateLocalManifestData(
+            bundleID: info.bundleID, name: info.name, version: info.version, payloadURL: payload)
+        server.cacheManifest(manifest)
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        let (served, response) = try await session.data(from: base.appendingPathComponent("manifest.plist"))
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        XCTAssertEqual(served, manifest)
+        let (contents, ipaResponse) = try await session.data(from: payload)
+        XCTAssertEqual((ipaResponse as? HTTPURLResponse)?.statusCode, 200)
+        XCTAssertEqual(contents, try Data(contentsOf: package))
+    }
+}

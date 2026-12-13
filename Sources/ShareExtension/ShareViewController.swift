@@ -25,7 +25,7 @@ final class ShareViewController: UIViewController {
         view.backgroundColor = .systemBackground
 
         let titleLabel = UILabel()
-        titleLabel.text = "IPA Manager"
+        titleLabel.text = "IPA GaN"
         titleLabel.font = .systemFont(ofSize: 17, weight: .semibold)
 
         let doneButton = UIButton(type: .system)
@@ -194,7 +194,7 @@ final class ShareViewController: UIViewController {
             }
             let shown = saved.prefix(3).joined(separator: "、")
             let more = saved.count > 3 ? " 等 \(saved.count) 个" : ""
-            var text = "已接收「\(shown)\(more)」\n\n正在拉起 IPA Manager…"
+            var text = "已接收「\(shown)\(more)」\n\n正在拉起 IPA GaN…"
             if failed > 0 { text += "\n（\(failed) 个失败：\(failures.prefix(2).joined(separator: "；"))）" }
             self.updateStatus(text, success: true)
             self.scheduleComplete(after: 5.0)
@@ -259,7 +259,7 @@ final class ShareViewController: UIViewController {
             AppGroup.appendExtensionLog("[task] created id=\(task.id.uuidString.prefix(8)) file=\(storedName) type=\(taskType)")
             DispatchQueue.main.async {
                 self.updateStatus(
-                    "已接收「\(fileName)」\n\n正在拉起 IPA Manager…",
+                    "已接收「\(fileName)」\n\n正在拉起 IPA GaN…",
                     success: true
                 )
                 // 延长成功提示显示时间（5秒），让用户看清状态

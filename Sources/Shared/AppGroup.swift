@@ -345,7 +345,7 @@ enum AppGroup {
         声明的默认组：\(defaultIdentifier)
         描述文件实际授予：\(grantedText)
         逐组实测：\(probeResults.joined(separator: "；"))
-        解决办法：用包含 App Group 能力、且同时覆盖主 App 与扩展 Bundle ID 的描述文件重签本 App（签名供应商处开通），或改用 文件 App → 分享 → 拷贝到 IPA Manager。
+        解决办法：用包含 App Group 能力、且同时覆盖主 App 与扩展 Bundle ID 的描述文件重签本 App（签名供应商处开通），或改用 文件 App → 分享 → 拷贝到 IPA GaN。
         """
     }
 

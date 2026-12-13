@@ -1,0 +1,163 @@
+import XCTest
+import ZIPFoundation
+@testable import IPA_GaN
+
+final class PackageWorkflowTests: XCTestCase {
+    private let manager = FileManager.default
+    private var folder: URL!
+
+    override func setUpWithError() throws {
+        folder = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try manager.createDirectory(at: folder, withIntermediateDirectories: true)
+    }
+
+    override func tearDownWithError() throws {
+        try manager.removeItem(at: folder)
+    }
+
+    private func package(layout: String = "Payload/Demo.app", name: String = "Demo.ipa",
+                         identifier: String = "org.example.demo", large: Bool = false) throws -> URL {
+        let root = folder.appendingPathComponent(UUID().uuidString)
+        let app = root.appendingPathComponent(layout)
+        try manager.createDirectory(at: app, withIntermediateDirectories: true)
+        let plist: [String: Any] = ["CFBundleDisplayName": "示例", "CFBundleIdentifier": identifier,
+                                    "CFBundleVersion": "42", "CFBundleIconFiles": ["AppIcon"]]
+        let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .binary, options: 0)
+        try data.write(to: app.appendingPathComponent("Info.plist"))
+        try Data([1, 2, 3]).write(to: app.appendingPathComponent("AppIcon@3x.png"))
+        if large {
+            try Data(repeating: 0x41, count: 32 * 1024 * 1024).write(to: app.appendingPathComponent("LargeAsset"))
+        }
+        let archive = folder.appendingPathComponent(name)
+        try manager.zipItem(at: root, to: archive, shouldKeepParent: false, compressionMethod: .deflate)
+        return archive
+    }
+
+    func testIPAReadsMetadataAndOneIcon() throws {
+        let url = try package()
+        let result = try XCTUnwrap(IPAParser().lightweightParsedAppInfo(from: url))
+        defer { try? manager.removeItem(at: result.workDir) }
+        XCTAssertEqual(result.info.bundleID, "org.example.demo")
+        XCTAssertEqual(result.info.name, "示例")
+        XCTAssertEqual(result.info.size, Int64(try Data(contentsOf: url).count))
+        let icon = URL(fileURLWithPath: try XCTUnwrap(result.info.iconPath))
+        XCTAssertEqual(try Data(contentsOf: icon), Data([1, 2, 3]))
+    }
+
+    func testMetadataReadOnLargeArchive() throws {
+        let url = try package(large: true)
+        let extracted = folder.appendingPathComponent("expanded")
+        let start = ProcessInfo.processInfo.systemUptime
+        try manager.unzipItem(at: url, to: extracted)
+        let expandedAt = ProcessInfo.processInfo.systemUptime
+        let parsed = try XCTUnwrap(IPAParser().lightweightParsedAppInfo(from: url))
+        let finished = ProcessInfo.processInfo.systemUptime
+        defer { try? manager.removeItem(at: parsed.workDir) }
+        XCTAssertEqual(parsed.info.bundleID, "org.example.demo")
+        XCTAssertEqual(try manager.contentsOfDirectory(atPath: parsed.workDir.path), ["icon.png"])
+        let asset = extracted.appendingPathComponent("Payload/Demo.app/LargeAsset")
+        XCTAssertEqual(AppFileManager.shared.fileSize(at: asset), 32 * 1024 * 1024)
+        print(String(format: "32 MiB fixture: full extraction %.2f ms, metadata and icon %.2f ms",
+                     (expandedAt - start) * 1000, (finished - expandedAt) * 1000))
+    }
+
+    func testArchivedApplicationLayout() throws {
+        let url = try package(layout: "Archive/Products/Applications/Demo.app", name: "含 空格.zip")
+        let parsed = try XCTUnwrap(IPAParser().lightweightParsedAppInfo(from: url))
+        defer { try? manager.removeItem(at: parsed.workDir) }
+        XCTAssertEqual(parsed.info.build, "42")
+    }
+
+    func testEmbeddedBundleIsNotSelectedAsMainApplication() throws {
+        let url = try package(layout: "Payload/Main.app/PlugIns/Embedded.app")
+        XCTAssertNil(IPAParser().lightweightAppInfo(from: url))
+        XCTAssertNil(IPAParser().lightweightParsedAppInfo(from: url))
+        XCTAssertThrowsError(try IPAParser().parseAppInfo(fileURL: url))
+    }
+
+    func testZIPContainingIPA() throws {
+        let source = try package()
+        let wrapper = folder.appendingPathComponent("下载 文件.zip")
+        try manager.zipItem(at: source, to: wrapper)
+        let info = try IPAParser().parseAppInfo(fileURL: wrapper)
+        XCTAssertEqual(info.bundleID, "org.example.demo")
+    }
+
+    @MainActor
+    func testImportRollback() async throws {
+        let library = AppState.shared
+        let name = UUID().uuidString + ".ipa"
+        var imported: [AppInfo] = []
+        defer {
+            library.importedApps.removeAll { item in imported.contains { $0.path == item.path } }
+            library.saveState()
+            for app in imported {
+                try? manager.removeItem(atPath: app.path)
+                if let icon = app.iconPath { try? manager.removeItem(atPath: icon) }
+            }
+        }
+        func add(_ url: URL) async throws -> AppInfo {
+            try await withCheckedThrowingContinuation { continuation in
+                library.importFile(from: url, autoSign: false) { continuation.resume(with: $0) }
+            }
+        }
+        var originals = [Data]()
+        for _ in 0..<2 {
+            let url = try package(layout: "Demo.app", name: name, identifier: "org.example." + UUID().uuidString)
+            originals.append(try Data(contentsOf: url))
+            let app = try await add(url)
+            imported.append(app)
+            try manager.removeItem(at: url)
+        }
+        XCTAssertNotEqual(imported[0].path, imported[1].path)
+        let invalid = folder.appendingPathComponent(name)
+        try Data("invalid".utf8).write(to: invalid)
+        do {
+            _ = try await add(invalid)
+            XCTFail("Invalid file was imported")
+        } catch {
+            XCTAssertFalse(error.localizedDescription.isEmpty)
+        }
+        let restored = UserDefaultsStore().loadImportedApps()
+        for (app, bytes) in zip(imported, originals) {
+            XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: app.path)), bytes)
+            XCTAssertEqual(restored.first(where: { $0.path == app.path })?.bundleID, app.bundleID)
+        }
+    }
+
+    func testUnindexed218PackagesOnly() throws {
+        let existing = try package(name: "old.ipa")
+        let added = try package(name: UUID().uuidString + ".zip")
+        let hidden = try package(name: ".staging.ipa")
+        let inputs = [existing, added, hidden]
+        let recovered = AppState.unindexedImports(in: inputs, excluding: [existing.path])
+        defer {
+            for app in recovered {
+                if let icon = app.iconPath { try? manager.removeItem(atPath: icon) }
+            }
+        }
+        XCTAssertEqual(recovered.map(\.path), [added.path])
+        XCTAssertEqual(recovered.first?.bundleID, "org.example.demo")
+        XCTAssertTrue(AppState.unindexedImports(in: inputs, excluding: [existing.path, added.path]).isEmpty)
+    }
+
+    func testManifestUsesArchiveIdentityAndServedPackageRoute() throws {
+        let app = try XCTUnwrap(IPAParser().lightweightAppInfo(from: package()))
+        let payload = try XCTUnwrap(URL(string: "http://127.0.0.1:54321/package.ipa"))
+        let installer = Installer.shared
+        let data = installer.generateLocalManifestData(bundleID: app.bundleID, name: app.name,
+                                                       version: app.version, payloadURL: payload)
+        let plist = try XCTUnwrap(PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any])
+        let item = try XCTUnwrap((plist["items"] as? [[String: Any]])?.first)
+        let metadata = try XCTUnwrap(item["metadata"] as? [String: String])
+        XCTAssertEqual(metadata["bundle-identifier"], "org.example.demo")
+        XCTAssertEqual(metadata["bundle-version"], "42")
+        let assets = try XCTUnwrap(item["assets"] as? [[String: String]])
+        XCTAssertEqual(assets, [["kind": "software-package", "url": payload.absoluteString]])
+        let external = try XCTUnwrap(installer.generateExternalManifestURL(
+            bundleID: app.bundleID, name: app.name, version: app.version, payloadURL: payload))
+        let items = URLComponents(url: external, resolvingAgainstBaseURL: false)?.queryItems
+        XCTAssertEqual(external.scheme, "https")
+        XCTAssertEqual(items?.first(where: { $0.name == "fetchurl" })?.value, payload.absoluteString)
+    }
+}

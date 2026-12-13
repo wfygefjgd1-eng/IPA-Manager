@@ -68,3 +68,20 @@ struct ProvisioningInfo: Identifiable, Codable, Hashable {
         return nil
     }
 }
+
+extension ProvisioningInfo {
+    // 218 没有 provisionedDevices，缺少这个字段时仍须能读取整份历史记录。
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(UUID.self, forKey: .id)
+        uuid = try values.decode(String.self, forKey: .uuid)
+        name = try values.decode(String.self, forKey: .name)
+        teamID = try values.decode(String.self, forKey: .teamID)
+        bundleID = try values.decode(String.self, forKey: .bundleID)
+        entitlements = try values.decode([String: AnyCodable].self, forKey: .entitlements)
+        provisionedDevices = try values.decodeIfPresent([String].self, forKey: .provisionedDevices) ?? []
+        createdAt = try values.decodeIfPresent(Date.self, forKey: .createdAt)
+        expireDate = try values.decodeIfPresent(Date.self, forKey: .expireDate)
+        path = try values.decode(String.self, forKey: .path)
+    }
+}

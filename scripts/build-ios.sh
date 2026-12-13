@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Keep actionable Xcode failures and XCTest results visible in the GitHub check.
+set -euo pipefail
+log=$(mktemp)
+trap 'rm -f "$log"' EXIT
+if ! xcodebuild -project "IPA GaN.xcodeproj" -scheme "IPA GaN" "$@" 2>&1 | tee "$log"; then
+  grep -Ei 'error:|undefined symbols|library not found|failed to resolve|could not resolve|test case .*failed|failed to launch|fatal error' "$log" | head -n 14 | while IFS= read -r line; do
+    printf '::error::%s\n' "${line//%/%25}"
+  done
+  exit 1
+fi
+if [[ "${!#}" == test ]]; then
+  for case_name in testDeviceIPASigningWithExtensions testImportRollback testDownloadProgressIsRowLocal testInstallTransfer; do
+    grep -E "Test Case .*${case_name}.* passed" "$log" >/dev/null || {
+      echo "::error::Missing successful regression test $case_name"
+      exit 1
+    }
+  done
+  grep -E 'Executed [0-9]+ tests|32 MiB fixture' "$log" | tail -n 6 | while IFS= read -r line; do
+    printf '::notice::%s\n' "${line//%/%25}"
+  done
+fi

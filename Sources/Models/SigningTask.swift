@@ -32,3 +32,21 @@ struct SigningTask: Identifiable, Codable, Hashable {
         }
     }
 }
+
+extension SigningTask {
+    // 218 没有 phase，缺少这个字段时仍须能读取整份历史记录。
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(UUID.self, forKey: .id)
+        sourceFile = try values.decode(String.self, forKey: .sourceFile)
+        sourceAppName = try values.decode(String.self, forKey: .sourceAppName)
+        certificateID = try values.decodeIfPresent(UUID.self, forKey: .certificateID)
+        profileID = try values.decodeIfPresent(UUID.self, forKey: .profileID)
+        outputPath = try values.decodeIfPresent(String.self, forKey: .outputPath)
+        createdAt = try values.decode(Date.self, forKey: .createdAt)
+        status = try values.decode(Status.self, forKey: .status)
+        progress = try values.decode(Double.self, forKey: .progress)
+        phase = try values.decodeIfPresent(String.self, forKey: .phase) ?? ""
+        error = try values.decodeIfPresent(String.self, forKey: .error)
+    }
+}

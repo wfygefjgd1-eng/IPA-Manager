@@ -91,7 +91,7 @@ struct SettingsView: View {
                         actionRow(
                             icon: "info.circle",
                             tint: .green,
-                            title: "关于 IPA Manager",
+                            title: "关于 IPA GaN",
                             subtitle: "版本 \(Self.currentVersion)"
                         )
                     }
@@ -103,7 +103,7 @@ struct SettingsView: View {
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
             .navigationTitle("设置")
-            .alert("IPA Manager", isPresented: $showAbout) {
+            .alert("IPA GaN", isPresented: $showAbout) {
                 Button("确定", role: .cancel) {}
             } message: {
                 Text("本地 IPA 签名与管理工具\n版本 \(Self.currentVersion)\n所有签名均在设备本地完成，不上传任何文件")
@@ -288,7 +288,7 @@ struct SettingsView: View {
             try? FileManager.default.removeItem(at: last)
         }
         let tempURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("IPA-Manager-诊断报告-\(Int(Date().timeIntervalSince1970)).txt")
+            .appendingPathComponent("IPA-GaN-诊断报告-\(Int(Date().timeIntervalSince1970)).txt")
         do {
             try report.write(to: tempURL, atomically: true, encoding: .utf8)
             Self.lastReportURL = tempURL

@@ -1,4 +1,4 @@
-name: IPA Manager
+name: IPA GaN
 options:
   bundleIdPrefix: com.ipamanager
   deploymentTarget:
@@ -16,13 +16,13 @@ settings:
     SWIFT_VERSION: "5.9"
     DEVELOPMENT_TEAM: ""
     CODE_SIGN_STYLE: Automatic
-    MARKETING_VERSION: "1.0"
-    CURRENT_PROJECT_VERSION: "1"
+    MARKETING_VERSION: "1.0.219"
+    CURRENT_PROJECT_VERSION: "219"
     TARGETED_DEVICE_FAMILY: "1"
     ENABLE_BITCODE: NO
     GENERATE_INFOPLIST_FILE: NO
 targets:
-  IPA Manager:
+  IPA GaN:
     type: application
     platform: iOS
     sources:
@@ -56,12 +56,12 @@ targets:
       - path: Vendor/zsign/ios
     dependencies:
       - package: ZIPFoundation
-      # 分享扩展 + 动作扩展：嵌入 PlugIns/。分享面板里「IPA Manager」应用行入口
+      # 分享扩展 + 动作扩展：嵌入 PlugIns/。分享面板里「IPA GaN」应用行入口
       # 与动作区入口（类似"QQ闪传分享"）都走同一接收逻辑：文件 → App Group 共享
       # 容器 → 主 App 回前台扫描 → 自动导入→签名→安装
-      - target: "IPA Manager Share"
+      - target: "IPA GaN Share"
         embed: true
-      - target: "IPA Manager Action"
+      - target: "IPA GaN Action"
         embed: true
     entitlements:
       path: IPAManager.entitlements
@@ -80,7 +80,7 @@ targets:
           - $(SRCROOT)/Vendor/zsign/src/third-party/zlib
           - $(SRCROOT)/Vendor/zsign/ios
           - $(SRCROOT)/Sources/Installer
-          - $(SRCROOT)/Vendor/openssl/include
+          - $(SRCROOT)/Vendor/openssl/$(PLATFORM_NAME)/include
         USER_HEADER_SEARCH_PATHS:
           - $(SRCROOT)/Vendor/zsign/ios
           - $(SRCROOT)/Sources/Installer
@@ -89,7 +89,7 @@ targets:
         GCC_PREPROCESSOR_DEFINITIONS:
           - MINIZIP_FOPEN_NO_64=1
         OTHER_LDFLAGS:
-          - $(SRCROOT)/Vendor/openssl/lib/libcrypto-device.a
+          - $(SRCROOT)/Vendor/openssl/$(PLATFORM_NAME)/lib/libcrypto.a
           - -lz
         SWIFT_OBJC_BRIDGING_HEADER: $(SRCROOT)/Sources/Bridging-Header.h
         ENABLE_MODULES: YES
@@ -97,7 +97,8 @@ targets:
     info:
       path: Sources/Info.plist
       properties:
-        CFBundleDisplayName: IPA Manager
+        CFBundleDisplayName: IPA GaN
+        CFBundleName: IPA GaN
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         UIFileSharingEnabled: true
@@ -143,8 +144,8 @@ targets:
           - UIInterfaceOrientationPortrait
         UILaunchScreen:
           UIColorName: ""
-        # 分享面板「拷贝到 IPA Manager」链路：文档类型声明是对文件类分享的官方集成，
-        # 声明后 App 以「拷贝到 IPA Manager」出现在分享面板 App 行，系统把文件拷入
+        # 分享面板「拷贝到 IPA GaN」链路：文档类型声明是对文件类分享的官方集成，
+        # 声明后 App 以「拷贝到 IPA GaN」出现在分享面板 App 行，系统把文件拷入
         # Documents/Inbox 并投递 openURL。public.data 是兜底（任意未知扩展名的文件
         # 动态 UTI 均 conforms 到它）；显式列出 com.ipamanager.ipa（下方 imported
         # declaration）与 com.apple.itunes.ipa（系统侧对 .ipa 的通用标识，微信/QQ/
@@ -213,7 +214,7 @@ targets:
             UTTypeTagSpecification:
               public.filename-extension:
                 - mobileprovision
-  IPA Manager Share:
+  IPA GaN Share:
     type: app-extension
     platform: iOS
     sources:
@@ -234,9 +235,9 @@ targets:
     info:
       path: Sources/ShareExtension/Info.plist
       properties:
-        # 显示名与主 App 区分开：分享面板里"IPA Manager 分享"= 本扩展面板入口
+        # 显示名与主 App 区分开：分享面板里"IPA GaN 分享"= 本扩展面板入口
         #（点它应弹出接收面板），便于与应用行/文档投递入口区分排查
-        CFBundleDisplayName: IPA Manager 分享
+        CFBundleDisplayName: IPA GaN 分享
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         NSExtension:
@@ -258,7 +259,7 @@ targets:
       properties:
         com.apple.security.application-groups:
           - group.com.ipamanager.app
-  IPA Manager Action:
+  IPA GaN Action:
     # 动作扩展（com.apple.ui-services）：出现在分享面板动作区（与"QQ闪传分享"同级），
     # 点按不跳转主 App，原地弹出接收面板；与分享扩展共用同一接收控制器与共享容器
     type: app-extension
@@ -282,9 +283,9 @@ targets:
     info:
       path: Sources/ShareExtension/ActionInfo.plist
       properties:
-        # 显示名带"接收"字样：动作列表里可辨识（旧名"IPA Manager・接收"的
+        # 显示名带"接收"字样：动作列表里可辨识（旧名"IPA GaN・接收"的
         # ・字符在部分列表里显示易混，统一为空格分隔）
-        CFBundleDisplayName: IPA Manager 接收
+        CFBundleDisplayName: IPA GaN 接收
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         NSExtension:
@@ -301,16 +302,37 @@ targets:
       properties:
         com.apple.security.application-groups:
           - group.com.ipamanager.app
+  IPA GaN Tests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Tests
+        excludes:
+          - SigningFixtures
+      - path: Tests/SigningFixtures
+        type: folder
+        buildPhase: resources
+    dependencies:
+      - target: IPA GaN
+      - package: ZIPFoundation
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        HEADER_SEARCH_PATHS: "$(SRCROOT)/Vendor/zsign/ios"
+        PRODUCT_BUNDLE_IDENTIFIER: com.ipamanager.tests
 schemes:
-  IPA Manager:
+  IPA GaN:
     build:
       targets:
-        IPA Manager: all
+        IPA GaN: all
+    test:
+      targets:
+        - IPA GaN Tests
     run:
       config: Debug
     archive:
       config: Release
-  IPA Manager Share:
+  IPA GaN Share:
     build:
       targets:
-        IPA Manager Share: all
+        IPA GaN Share: all

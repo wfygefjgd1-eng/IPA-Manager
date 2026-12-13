@@ -1,14 +1,5 @@
 #!/usr/bin/env bash
-# 构建并安装 iOS (device arm64) 的 OpenSSL 3.3.2 静态库与头文件。
-# 供 CI（.github/workflows/build.yml）与本地构建共用：
-#   bash scripts/build-openssl.sh
-# 输出到 <repo>/Vendor/openssl/{include,lib}（xcodegen 生成的工程依赖这些产物）。
-#
-# 约束（与 CI 完全一致，勿改动）：
-#   - OpenSSL 3.3.2 固定版本，静态库（no-shared）；
-#   - 不启用 legacy provider、不 include 未安装的 providers.h；
-#   - 仅构建 iOS 真机 arm64（ios64-xcrun），不构建模拟器；
-#   - 测试/示例/应用全部禁用（no-tests no-apps），no-unit-test 在 3.x 已并入 no-tests。
+# 本地与 CI 共用：各 SDK 使用独立头文件与静态库，模拟器只编译当前 Mac 架构。
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -20,11 +11,8 @@ TARBALL_URL="https://www.openssl.org/source/openssl-${OPENSSL_VERSION}.tar.gz"
 TARBALL_URL_FALLBACK="https://github.com/openssl/openssl/releases/download/openssl-${OPENSSL_VERSION}/openssl-${OPENSSL_VERSION}.tar.gz"
 TARBALL_URL_FALLBACK2="https://openssl-library.org/source/old/3.3/openssl-${OPENSSL_VERSION}.tar.gz"
 
-WORK="/tmp/ossl_src"
-OUTDIR="$REPO_ROOT/build/openssl-out"
-DEVICE_OUT="$OUTDIR/device"
-VENDOR_LIB="$REPO_ROOT/Vendor/openssl/lib"
-VENDOR_INC="$REPO_ROOT/Vendor/openssl/include"
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
 
 echo "==> 下载 OpenSSL ${OPENSSL_VERSION} (优先官网 https://www.openssl.org/source/，失败回退 GitHub/openssl-library.org)"
 mkdir -p "$WORK"
@@ -51,42 +39,22 @@ fi
 # 注意：旧版脚本注释称 GitHub 与 openssl.org 哈希不同，实测 3.3.2 已统一，此处保留单哈希校验兼容全部源
 echo "2e8a40b01979afe8be0bbfb3de5dc1c6709fedb46d6c89c10da114ab5fc3d281  $WORK/openssl.tar.gz" \
   | shasum -a 256 -c - || { echo "OpenSSL 源码校验失败"; exit 1; }
-cd "$WORK"
-tar -xzf openssl.tar.gz
-cd "openssl-${OPENSSL_VERSION}"
+jobs="$(sysctl -n hw.ncpu)"
+build_crypto() {
+  local sdk="$1" target="$2" minimum="$3"
+  local out="$REPO_ROOT/Vendor/openssl/$sdk"
+  local src="$WORK/$sdk"
+  mkdir -p "$src" "$out/include" "$out/lib"
+  tar -xzf "$WORK/openssl.tar.gz" -C "$src" --strip-components=1
+  cd "$src"
+  ./Configure "$target" --prefix="$out" --openssldir="$out" "$minimum" no-shared no-tests no-apps
+  # 只需 libcrypto。先生成配置头，避免并行编译时缺少 opensslv.h。
+  make -j"$jobs" build_generated
+  make -j"$jobs" libcrypto.a
+  rm -rf "$out/include/openssl"
+  cp -R include/openssl "$out/include/openssl"
+  cp libcrypto.a "$out/lib/libcrypto.a"
+}
 
-echo "==> Configure (ios64-xcrun, 静态库)"
-mkdir -p "$DEVICE_OUT"
-./Configure ios64-xcrun \
-  --prefix="$DEVICE_OUT" \
-  --openssldir="$DEVICE_OUT" \
-  -D__IPHONE_OS_VERSION_MIN_REQUIRED=160000 \
-  no-shared no-tests no-apps
-
-echo "==> 编译静态库"
-# 仅构建 libcrypto：全库无任何 SSL_*/TLS_* 调用（签名只走 PKCS12/X509/EVP），
-# libssl 纯属白构建+白拷贝+白链接（约省 25-30% OpenSSL 编译时间）。
-# 注意：3.x 的 Makefile 没有 build_libcrypto 目标（只有 build_libs / 具体库名），
-# 且 install_dev 会因 libssl.a 缺失而失败——直接构建 libcrypto.a 并手动安装。
-# 另外 libcrypto.a 目标不携带 build_libs 的 build_generated 依赖，需先显式
-# 生成 opensslv.h 等派生头文件，否则所有 .o 编译报 "openssl/opensslv.h not found"。
-make -j"$(sysctl -n hw.ncpu)" build_generated
-make -j"$(sysctl -n hw.ncpu)" libcrypto.a || make libcrypto.a
-
-echo "==> 安装到 ${DEVICE_OUT}（libcrypto-only 手动安装）"
-mkdir -p "$DEVICE_OUT/include" "$DEVICE_OUT/lib"
-rm -rf "$DEVICE_OUT/include/openssl"
-# 3.x 起生成的头文件（opensslconf.h/configuration.h 等）就在源码树 include/openssl 内，
-# 与 install_dev 的复制来源一致
-cp -R "include/openssl" "$DEVICE_OUT/include/openssl"
-cp libcrypto.a "$DEVICE_OUT/lib/libcrypto.a"
-
-echo "==> 复制产物到 Vendor/openssl"
-mkdir -p "$VENDOR_INC" "$VENDOR_LIB"
-# 先清掉旧头文件目录再复制：本地重复运行时 BSD cp -R 会把 include/openssl
-# 嵌套成 include/openssl/openssl，HEADER_SEARCH_PATHS 随之失效（CI 全新
-# checkout 无此问题，本地复跑会踩）
-rm -rf "$VENDOR_INC/openssl"
-cp -R "$DEVICE_OUT/include/openssl" "$VENDOR_INC/openssl"
-cp "$DEVICE_OUT/lib/libcrypto.a" "$VENDOR_LIB/libcrypto-device.a"
-echo "==> OpenSSL 产物就绪: $VENDOR_LIB"
+build_crypto iphoneos ios64-xcrun -mios-version-min=16.0
+build_crypto iphonesimulator "iossimulator-$(uname -m)-xcrun" -mios-simulator-version-min=16.0

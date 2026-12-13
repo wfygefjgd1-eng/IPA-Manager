@@ -4,14 +4,14 @@ final class DownloadManager: NSObject {
     static let shared = DownloadManager()
 
     // 线程约定：`tasks` / `taskModels` 仅在主队列读写（delegateQueue 为 .main，
-    // 且 startDownload/pause/resume/cancel/snapshotTasks 均由 UI 主线程调用）。
+    // 且 startDownload/pause/resume/cancel 均由 UI 主线程调用）。
     // 注意：didFinishDownloadingTo 的临时文件移动**必须同步**（URLSession 在回调
     // 返回后删除临时文件），同卷 rename 瞬时完成；移动完成后的文件分类/校验
     // （读文件头、可能触发自动重下）放到后台队列执行，完成后回到主队列更新模型。
     // 本文件新增的只读文件头（<4KB）、UserDefaults 持久化均为小 IO，主队列执行即可。
     private var session: URLSession!
     private var tasks: [UUID: URLSessionDownloadTask] = [:]
-    private var taskModels: [UUID: DownloadTask] = [:]
+    let taskModels = DownloadList()
     private let store = UserDefaultsStore()
     /// 任务持久化专用串行队列：JSON 编码整表（暂停任务带数百 KB base64 resumeData）
     /// 旧版在主线程同步执行，每 5 秒进度节流都会重编全部任务，长下载期间主线程
@@ -168,16 +168,24 @@ final class DownloadManager: NSObject {
     }
 
     func cancelDownload(id: UUID) {
-        tasks[id]?.cancel()
-        tasks.removeValue(forKey: id)
-        clearTransientState(for: id)
-        if let model = taskModels[id] {
-            // 顺带删除已完成任务在磁盘上的目标文件，避免反复下载/删除堆积垃圾文件
-            if model.status == .completed, !model.destinationPath.isEmpty {
+        cancelDownloads(ids: [id])
+    }
+
+    /// 多选删除只更新一次列表、写入一次快照。
+    func cancelDownloads(ids: Set<UUID>) {
+        guard !ids.isEmpty else { return }
+        for id in ids {
+            tasks[id]?.cancel()
+            tasks.removeValue(forKey: id)
+            clearTransientState(for: id)
+            pausingTaskIDs.remove(id)
+            resumeRequestedTaskIDs.remove(id)
+            resumedTaskIDs.remove(id)
+            if let model = taskModels[id], model.status == .completed, !model.destinationPath.isEmpty {
                 try? AppFileManager.shared.deleteItem(at: URL(fileURLWithPath: model.destinationPath))
             }
         }
-        taskModels.removeValue(forKey: id)
+        taskModels.remove(ids)
         persistTasks()
     }
 
@@ -187,10 +195,6 @@ final class DownloadManager: NSObject {
     private func clearTransientState(for id: UUID) {
         lastProgressPersistDate.removeValue(forKey: id)
         sizePersistedTasks.remove(id)
-    }
-
-    func snapshotTasks() -> [DownloadTask] {
-        Array(taskModels.values)
     }
 
     /// 更新内存模型并持久化（如自动导入成功后回填 resolvedBundleID）。
@@ -210,14 +214,13 @@ final class DownloadManager: NSObject {
         let saved = store.loadDownloadTasks()
         guard !saved.isEmpty else { return }
 
+        taskModels.restore(saved)
         for var task in saved {
             switch task.status {
             case .completed:
                 let exists = !task.destinationPath.isEmpty
                     && FileManager.default.fileExists(atPath: task.destinationPath)
-                if exists {
-                    taskModels[task.id] = task
-                } else {
+                if !exists {
                     task.status = .failed
                     task.error = "文件已丢失"
                     taskModels[task.id] = task
@@ -244,17 +247,13 @@ final class DownloadManager: NSObject {
                     // 无产物：确实未完成，正常重建续传/重下
                     rebuildTask(&task)
                 }
-            case .paused:
-                // 保持暂停：只恢复模型（tasks[id] 保持 nil），
-                // 用户点"继续"时 resumeDownload 会重建 sessionTask 再 resume。
-                taskModels[task.id] = task
-            default:
-                // failed / waiting：原样恢复展示
-                taskModels[task.id] = task
+            case .paused, .failed, .waiting:
+                // restore 已恢复模型，暂停任务在用户点击继续时才重建会话。
+                break
             }
         }
         persistTasks()
-        Logger.info("恢复下载任务 \(taskModels.count) 个")
+        Logger.info("恢复下载任务 \(taskModels.items.count) 个")
     }
 
     /// 在 Downloads 目录查找该任务的已完成产物。
@@ -564,7 +563,7 @@ final class DownloadManager: NSObject {
     private func persistTasks() {
         // 主线程仅做快照（taskModels 线程约定见类头）；编码与写入异步落盘，
         // 详见 persistQueue 注释。
-        let snapshot = Array(taskModels.values)
+        let snapshot = taskModels.items.map(\.task)
         persistQueue.async { [store] in
             store.saveDownloadTasks(snapshot)
         }
@@ -585,7 +584,7 @@ extension DownloadManager: URLSessionDownloadDelegate {
         totalBytesWritten: Int64,
         totalBytesExpectedToWrite: Int64
     ) {
-        guard let id = taskID(for: downloadTask), taskModels[id] != nil else { return }
+        guard let id = taskID(for: downloadTask), tasks[id] === downloadTask else { return }
 
         // 续传一致性校验（仅续传任务的首次进度回调执行）：URLSession 只发
         // Range: bytes=N-，不校验服务器内容是否变化——release 重新上传 / CDN
@@ -621,17 +620,17 @@ extension DownloadManager: URLSessionDownloadDelegate {
             }
         }
 
-        taskModels[id]?.receivedBytes = totalBytesWritten
-        taskModels[id]?.totalBytes = totalBytesExpectedToWrite
+        taskModels.updateProgress(id: id, received: totalBytesWritten, total: totalBytesExpectedToWrite)
         // 总大小首次已知（>0；未知 Content-Length 为 -1）时持久化一次：崩溃恢复的
         // "产物认领"大小校验依赖持久化的 totalBytes——进度本身由内存模型承载
-        // （UI 0.5s 轮询），但 didWriteData 从不落盘的话，恢复出来的任务
+        // （行级通知），但 didWriteData 从不落盘的话，恢复出来的任务
         // totalBytes 恒为 0，校验在最需要它的崩溃恢复场景形同虚设。
         // 之后按每任务 5 秒节流周期性落盘 receivedBytes：进程被杀后恢复的偏移
         // 才足够新（产物认领的 receivedBytes==totalBytes 守卫、续传偏移都依赖它）。
         if totalBytesExpectedToWrite > 0 {
             if !sizePersistedTasks.contains(id) {
                 sizePersistedTasks.insert(id)
+                lastProgressPersistDate[id] = Date()
                 persistTasks()
             } else {
                 let now = Date()

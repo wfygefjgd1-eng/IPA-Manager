@@ -127,6 +127,12 @@ final class ZipManager {
     }
 
     /// 单次 Archive 打开完成全部条目级安全校验，并返回已校验的 Archive 与总解压体积。
+    /// 只读元数据及图标时共用一次完整的条目安全校验和同一个归档句柄。
+    func validatedArchive(at url: URL) throws -> Archive {
+        try validateZipHeader(at: url)
+        return try validateAndGetArchive(at: url).0
+    }
+
     /// 合并 zip-slip / symlink / 数量与体积上限检查，同时计算 totalBytes，
     /// 避免校验与解压各自再开一次 Archive 的多次遍历。
     private func validateAndGetArchive(at archiveURL: URL) throws -> (Archive, UInt64) {

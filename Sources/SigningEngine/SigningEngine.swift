@@ -165,13 +165,22 @@ final class SigningEngine: SigningEngineProtocol {
         let outputURL = fileManager.directoryURL(.signed)
             .appendingPathComponent("\(URL(fileURLWithPath: sourcePath).deletingPathExtension().lastPathComponent)-signed-\(UUID().uuidString.prefix(8)).ipa")
 
+        // 原生压缩直接写隐藏文件。只在压缩与主应用元数据校验成功后同目录改名，
+        // 避免后台刷新或中途退出把尚未写完的文件收进已签应用列表。
+        let stagingURL = outputURL.deletingLastPathComponent()
+            .appendingPathComponent(".signing-\(UUID().uuidString).ipa")
+        defer { try? disk.removeItem(at: stagingURL) }
+
         // Bridge progress callback: pass a non-capturing C closure + context.
         // 进度平滑：zsign 只回调 5/20/85/100 四档，85% 之后是"重新打包"阶段
         // （Zip::Archive 压缩无进度回调），大 IPA 会长时间停在 85% 让用户误以为卡死。
         // 平滑器把真实进度作为目标值，用主线程定时器让展示进度在 85% 后缓慢蠕动
         // 逼近 98%（"仍在工作"的反馈），收到真实 100% 立即归正并停止。
         let smoother = ProgressSmoother(rawHandler: progress)
-        let box = ProgressBox(handler: { p, phase in smoother.receive(p, phase: phase) })
+        let box = ProgressBox(handler: { p, phase in
+            // 原生 100% 仅表示压缩结束，最终完成由下方校验及入库成功后发出。
+            if p < 1 { smoother.receive(p, phase: phase) }
+        })
         let context = Unmanaged.passRetained(box).toOpaque()
         defer { Unmanaged<ProgressBox>.fromOpaque(context).release() }
 
@@ -179,7 +188,7 @@ final class SigningEngine: SigningEngineProtocol {
         let tempDir = NSTemporaryDirectory()
 
         let result: Int32 = signingSourcePath.withCString { inputCStr in
-            outputURL.path.withCString { outputCStr in
+            stagingURL.path.withCString { outputCStr in
                 keyPath.withCString { p12CStr in
                     profile.path.withCString { provCStr in
                         certPassword.withCString { pwdCStr in
@@ -212,9 +221,6 @@ final class SigningEngine: SigningEngineProtocol {
         }
 
         if result != 0 {
-            // 签名失败：先清理 Signed/ 下的半成品 .ipa，避免 refreshInstalledApps
-            // 全量扫描时把残缺文件当成"已签应用"。
-            try? fileManager.deleteItem(at: outputURL)
             // 失败也要停蠕动定时器：85% 后失败是大 IPA 最常见的失败点（重新打包
             // 阶段），无人调用 complete/abort 会在主队列留下每 0.5s 空转一次、
             // 永不释放的定时器源（每次这类失败累积一个）。
@@ -226,7 +232,17 @@ final class SigningEngine: SigningEngineProtocol {
             throw AppError.signFailed(userMessage)
         }
 
-        progress(1.0, "签名完成")
+        do {
+            guard let info = IPAParser().lightweightAppInfo(from: stagingURL),
+                  !info.bundleID.isEmpty,
+                  bundleIDOverride.isEmpty || info.bundleID == bundleIDOverride else {
+                throw AppError.signFailed("签名产物无法读取或 Bundle ID 与预期不符，请重新签名")
+            }
+            try disk.moveItem(at: stagingURL, to: outputURL)
+        } catch {
+            smoother.abort()
+            throw error
+        }
         // 显式收尾：zsign 可能只回调到 85% 就完成（不保证回调 100%），
         // 若不主动告知，smoother 的蠕动定时器会继续空转（泄漏 + UI 空转）。
         smoother.complete()

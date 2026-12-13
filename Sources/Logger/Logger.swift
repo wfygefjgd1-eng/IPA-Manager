@@ -27,7 +27,7 @@ enum Logger {
     private(set) static var failureEntries: [LogEntry] = []
     /// OSLog 对象可复用：每次调用都新建会白白浪费一次对象构造开销（签名/下载
     /// 进度类高频日志尤其明显），提升为单一 static 实例。
-    private static let log = OSLog(subsystem: subsystem, category: "IPA Manager")
+    private static let log = OSLog(subsystem: subsystem, category: "IPA GaN")
 
     static func log(_ message: String, level: OSLogType = .info, file: String = #file, line: Int = #line) {
         let fileName = (file as NSString).lastPathComponent
@@ -123,7 +123,7 @@ enum Logger {
         lock.unlock()
 
         var lines: [String] = []
-        lines.append("IPA Manager 诊断报告")
+        lines.append("IPA GaN 诊断报告")
         lines.append("")
         lines.append("===== 基本信息 =====")
         lines.append("时间：\(timestampFormatter.string(from: Date()))")
@@ -265,14 +265,14 @@ enum Logger {
             lines.append(extLog)
         } else {
             lines.append("（无扩展日志——扩展从未成功写入共享容器。按可能性排查：")
-            lines.append("1) 分享时点的是「拷贝到 IPA Manager」入口：该入口走文档投递、不经过扩展，无扩展日志属正常——请改点分享面板里的「IPA Manager」扩展面板入口（或动作区「IPA Manager・接收」）再试；")
+            lines.append("1) 分享时点的是「拷贝到 IPA GaN」入口：该入口走文档投递、不经过扩展，无扩展日志属正常——请改点分享面板里的「IPA GaN」扩展面板入口（或动作区「IPA GaN 接收」）再试；")
             lines.append("2) 扩展被系统拒绝加载：见上方逐个 appex 的「签名」「描述文件组」检查，任一「无 _CodeSignature」「描述文件组：无/读不到」或「组错位」都会让入口不可用——请用保留扩展的签名方式重签（例如用本 App 的签名引擎签本 App）；")
             lines.append("3) 共享容器整体不可用：见上方「共享容器与投递通道自检」的逐组探针结果。")
             lines.append("）")
         }
 
         lines.append("")
-        lines.append("由 IPA Manager 诊断功能导出")
+        lines.append("由 IPA GaN 诊断功能导出")
 
         return lines.joined(separator: "\n")
     }

@@ -187,7 +187,7 @@ final class Installer: Installing {
     /// manifest 由公网托管 → 系统安装进程可正常 HTTPS 获取（不依赖本地服务器、
     /// 不被 VPN/代理拦截）；manifest 内的 software-package 指向本地服务器
     /// 的 IPA URL（AltStore/Esign 标准做法）。
-    private func generateExternalManifestURL(
+    func generateExternalManifestURL(
         bundleID: String, name: String, version: String, payloadURL: URL
     ) throws -> URL? {
         var comps = URLComponents()
@@ -206,7 +206,7 @@ final class Installer: Installing {
 
     /// 本地 manifest Data 生成：使用 PropertyListSerialization 本地构建 OTA plist（XML），
     /// 不依赖外部网络。结构与 Apple OTA 标准一致，包含 software-package asset 与 metadata。
-    private func generateLocalManifestData(
+    func generateLocalManifestData(
         bundleID: String, name: String, version: String, payloadURL: URL
     ) -> Data {
         let plist: [String: Any] = [

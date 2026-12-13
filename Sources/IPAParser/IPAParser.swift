@@ -190,39 +190,45 @@ final class IPAParser {
     /// 一次会话连续解析多个包时磁盘占用线性堆积。
     func parseAppInfoWithRoot(fileURL: URL, progress: ((Double) -> Void)? = nil) throws -> (info: AppInfo, rootURL: URL) {
         let package = try parse(fileURL: fileURL, progress: progress)
-        var info = try infoParser.parse(at: package.infoPlistURL)
+        let plist = try infoParser.dictionary(at: package.infoPlistURL)
+        var info = infoParser.appInfo(from: plist)
         info.path = package.appURL.path
         info.size = AppFileManager.shared.fileSize(at: fileURL)
-        info.iconPath = try? infoParser.extractIcon(from: package.infoPlistURL, appURL: package.appURL)
+        info.iconPath = infoParser.extractIcon(from: plist, appURL: package.appURL)
         return (info, package.rootURL)
     }
 
-    /// 轻量读取 IPA 元数据：只读 zip 中央目录里 Payload/<App>.app/Info.plist 的
-    /// 单个条目数据并解析（ZIPFoundation Archive 不解压实体，几百 MB 的 IPA 也只要
-    /// 毫秒级）。供"只需 bundleID/版本/名称、不必整包解压"的场景使用：
-    /// 安装元数据、同名冲突判定等。返回 nil 表示读取/解析失败，调用方按未知处理。
-    func lightweightAppInfo(from ipaURL: URL) -> (bundleID: String, version: String, name: String)? {
-        guard let archive = try? Archive(url: ipaURL, accessMode: .read) else { return nil }
-        // 只匹配顶层 .app 的 Info.plist（Payload/A.app/Info.plist 或裸 A.app/Info.plist），
-        // 不匹配 .framework/.appex 等嵌套结构里的 Info.plist。
-        guard let entry = archive.first(where: { entry in
-            guard entry.type == .file, entry.path.hasSuffix("/Info.plist") else { return false }
-            let components = entry.path.components(separatedBy: "/")
-            // .app 扩展名按小写比较：部分打包工具产出 Payload/X.APP，大小写敏感匹配
-            // 命不中轻量路径，会白白回退整包解压（与 findAppBundle 的既有处理一致）。
-            return (components.count == 3 && components[0] == "Payload" && components[1].lowercased().hasSuffix(".app"))
-                || (components.count == 2 && components[0].lowercased().hasSuffix(".app"))
-        }) else { return nil }
+    /// 优先级与 findAppBundle 一致。只接受顶层应用，不把嵌套应用当成主程序。
+    private func mainPlist(in archive: Archive) throws -> (entry: Entry, plist: [String: Any]) {
+        var best: (entry: Entry, rank: Int)?
+        for entry in archive where entry.type == .file && entry.path.hasSuffix("/Info.plist") {
+            let parts = entry.path.components(separatedBy: "/")
+            guard parts.count >= 2, parts[parts.count - 2].lowercased().hasSuffix(".app"),
+                  !entry.path.hasPrefix("/") else { continue }
+            let parent = parts.dropLast(2).joined(separator: "/")
+            guard let rank = ["Payload", "Archive/Products/Applications", ""].firstIndex(of: parent),
+                  rank < (best?.rank ?? Int.max) else { continue }
+            best = (entry, rank)
+            if rank == 0 { break }
+        }
+        guard let entry = best?.entry else { throw AppError.operationFailed("未找到应用的 Info.plist") }
+        var data = Data()
+        let checksum = try archive.extract(entry) { chunk in
+            guard data.count + chunk.count <= 16 * 1024 * 1024 else {
+                throw AppError.operationFailed("Info.plist 过大")
+            }
+            data.append(chunk)
+        }
+        guard checksum == entry.checksum,
+              let plist = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
+        else { throw AppError.operationFailed("Info.plist 校验失败") }
+        return (entry, plist)
+    }
 
-        var plistData = Data()
-        do {
-            try archive.extract(entry, consumer: { plistData.append($0) })
-        } catch {
-            return nil
-        }
-        guard let dict = (try? PropertyListSerialization.propertyList(from: plistData, options: [], format: nil)) as? [String: Any] else {
-            return nil
-        }
+    /// 安装和同名判断只读元数据，不为图标遍历所有文件。
+    func lightweightAppInfo(from ipaURL: URL) -> (bundleID: String, version: String, name: String)? {
+        guard let archive = try? Archive(url: ipaURL, accessMode: .read),
+              let dict = try? mainPlist(in: archive).plist else { return nil }
         return (
             bundleID: dict["CFBundleIdentifier"] as? String ?? "",
             version: (dict["CFBundleShortVersionString"] as? String) ?? (dict["CFBundleVersion"] as? String) ?? "",
@@ -230,55 +236,29 @@ final class IPAParser {
         )
     }
 
-    /// 轻量解析 .ipa：只从 zip 中央目录读取 Info.plist 与图标条目（毫秒级、零
-    /// 整包解压副本），替代导入路径上"整包解压 → 读 Info.plist → 提图标 → 删除
-    /// GB 级副本"的 IO 峰值（直连 .ipa 导入与已签应用刷新的最大单项开销）。
-    /// 与整包解析同口径：Info.plist 条目匹配复用 lightweightAppInfo 的规则，
-    /// 图标候选与高分屏排序复用 InfoPlistParser.iconCandidates/scaleRank。
-    /// 返回 (info, workDir)：workDir 为临时目录（内含解出的 Info.plist 与可选
-    /// 图标文件），info.iconPath 已指向其中的图标文件——调用方完成图标持久化后
-    /// 统一删除 workDir（与整包路径的 rootURL 清理同模式）。任何一步失败返回
-    /// nil，调用方回退整包解析（零风险兜底，最坏情况 = 旧行为）。
-    func lightweightParsedAppInfo(from ipaURL: URL) -> (info: AppInfo, workDir: URL)? {
-        guard let archive = try? Archive(url: ipaURL, accessMode: .read) else { return nil }
-        // 与 lightweightAppInfo 相同的顶层 .app Info.plist 匹配（Payload/X.APP
-        // 大写扩展名按小写比较，与 findAppBundle 口径一致）
-        guard let plistEntry = archive.first(where: { entry in
-            guard entry.type == .file, entry.path.hasSuffix("/Info.plist") else { return false }
-            let components = entry.path.components(separatedBy: "/")
-            return (components.count == 3 && components[0] == "Payload" && components[1].lowercased().hasSuffix(".app"))
-                || (components.count == 2 && components[0].lowercased().hasSuffix(".app"))
-        }) else { return nil }
-        // .app 目录前缀（"Payload/App.app"），供图标条目匹配
+    /// 只解出选中的图标，复用已预取的大小和一次解析得到的 Info.plist。
+    /// 调用方负责在持久化图标后清理 workDir。特殊归档仍可回退整包解析。
+    func lightweightParsedAppInfo(from ipaURL: URL, fileSize: Int64? = nil) -> (info: AppInfo, workDir: URL)? {
+        guard let archive = try? zipManager.validatedArchive(at: ipaURL),
+              let (plistEntry, plist) = try? mainPlist(in: archive) else { return nil }
+        var info = infoParser.appInfo(from: plist)
+        info.path = ipaURL.path
+        info.size = fileSize ?? AppFileManager.shared.fileSize(at: ipaURL)
         let appDir = String(plistEntry.path.dropLast("/Info.plist".count))
-
-        let workDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("lwi-\(UUID().uuidString)", isDirectory: true)
-        do {
-            try FileManager.default.createDirectory(at: workDir, withIntermediateDirectories: true)
-            // Info.plist：单条目解出后复用 InfoPlistParser.parse（顶层非字典等
-            // 异常与整包解析同语义），再解一次 dict 供图标候选收集
-            let plistTempURL = workDir.appendingPathComponent("Info.plist")
-            try ZipManager.shared.extractEntry(archiveURL: ipaURL, entryPath: plistEntry.path, to: plistTempURL)
-            var info = try infoParser.parse(at: plistTempURL)
-            info.path = ipaURL.path
-            info.size = AppFileManager.shared.fileSize(at: ipaURL)
-
-            if let plistData = try? Data(contentsOf: plistTempURL),
-               let dict = (try? PropertyListSerialization.propertyList(from: plistData, options: [], format: nil)) as? [String: Any] {
-                info.iconPath = Self.lightweightIconEntry(in: archive, appDir: appDir, plist: dict)
-                    .flatMap { entry -> String? in
-                        let ext = (entry.path as NSString).pathExtension.lowercased()
-                        let iconURL = workDir.appendingPathComponent("icon.\(ext)")
-                        try? ZipManager.shared.extractEntry(archiveURL: ipaURL, entryPath: entry.path, to: iconURL)
-                        return FileManager.default.fileExists(atPath: iconURL.path) ? iconURL.path : nil
-                    }
+        let workDir = fileManager.temporaryDirectory.appendingPathComponent("lwi-\(UUID().uuidString)", isDirectory: true)
+        if let entry = Self.lightweightIconEntry(in: archive, appDir: appDir, plist: plist) {
+            let ext = (entry.path as NSString).pathExtension.lowercased()
+            let iconURL = workDir.appendingPathComponent("icon.\(ext)")
+            do {
+                try fileManager.createDirectory(at: workDir, withIntermediateDirectories: true)
+                let checksum = try archive.extract(entry, to: iconURL)
+                guard checksum == entry.checksum else { throw Archive.ArchiveError.invalidCRC32 }
+                info.iconPath = iconURL.path
+            } catch {
+                try? fileManager.removeItem(at: workDir)
             }
-            return (info, workDir)
-        } catch {
-            try? FileManager.default.removeItem(at: workDir)
-            return nil
         }
+        return (info, workDir)
     }
 
     /// 中央目录图标条目匹配（与 InfoPlistParser.searchIcon / fallbackIcon 同口径）：

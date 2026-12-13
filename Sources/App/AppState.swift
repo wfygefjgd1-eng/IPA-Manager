@@ -111,6 +111,7 @@ final class AppState: ObservableObject {
         failedDeliveryRecords = store.loadFailedDeliveryRecords()
         pendingAutoSignPaths = Set(store.loadPendingAutoSignPaths())
         loadPersistedState()
+        recoverUnindexedImports()
         // 启动孤儿清扫放在首次“已签应用”扫描完成之后执行：refreshInstalledApps
         // 的解析会创建新的解压目录，且 installedApps 到此刻才就绪——若清扫与
         // 解析并发（引用列表还是启动时的快照），可能把解析中/新生成的解压目录
@@ -761,7 +762,8 @@ final class AppState: ObservableObject {
                     profile: profile,
                     bundleIDOverride: bundleIDOverride,
                     progress: { p, phase in
-                        DispatchQueue.main.async {
+                        // 原生进度和平滑器已在主队列，避免再次入队使进度落在完成回调之后。
+                        let update = {
                             progress(p, phase)
                             if let index = self.signingTasks.firstIndex(where: { $0.id == task.id }) {
                                 self.signingTasks[index].progress = p
@@ -770,6 +772,8 @@ final class AppState: ObservableObject {
                                 }
                             }
                         }
+                        if Thread.isMainThread { update() }
+                        else { DispatchQueue.main.async(execute: update) }
                     }
                 )
 
@@ -1138,10 +1142,10 @@ final class AppState: ObservableObject {
         }
     }
 
-    // MARK: - 分享面板「拷贝到 IPA Manager」投递（Documents/Inbox）
+    // MARK: - 分享面板「拷贝到 IPA GaN」投递（Documents/Inbox）
 
     /// 系统分享投递目录：分享面板对文件类分享的官方集成是文档类型声明——声明了
-    /// CFBundleDocumentTypes 的 App 以「拷贝到 IPA Manager」出现在分享面板 App 行，
+    /// CFBundleDocumentTypes 的 App 以「拷贝到 IPA GaN」出现在分享面板 App 行，
     /// 点按后系统把文件拷入 Documents/Inbox 再投递 openURL 事件。（不用 Share
     /// Extension：扩展要把文件交给主 App 必须 App Group，而本 App 由用户用任意
     /// 企业证书自签安装，通配符 profile 不含 App Group 能力，嵌套 appex 的
@@ -1248,7 +1252,7 @@ final class AppState: ObservableObject {
 
     /// 收集 Documents 内的投递文件（根目录 + 有界深度子目录，跳过本 App 管理目录与
     /// 隐藏目录）。文件 App（UIFileSharingEnabled 让 Documents 对文件 App 可见）是
-    /// iOS 27 上最可靠的投递通道——分享面板路由失效时"把文件存/移动到 IPA Manager
+    /// iOS 27 上最可靠的投递通道——分享面板路由失效时"把文件存/移动到 IPA GaN
     /// 文件夹"仍然可用；子目录扫描让用户可以先按文件夹整理再统一投递。
     private func collectDocumentDeliverables() -> [URL] {
         var result: [URL] = []
@@ -1765,7 +1769,7 @@ final class AppState: ObservableObject {
                                         // 清扫按 24h 时限回收，明文滞留窗口有界。
                                         Logger.warning("zip 证书包证书需手动导入: \(error.localizedDescription)")
                                         self.cleanupManagedCertBundle(importer: importer, moved: moved, extractDir: extractDir, keepP12: true)
-                                        self.showToast("证书导入失败（密码可能不是常见密码）：\(error.localizedDescription)。证书副本已保留在 文件 App → IPA Manager → Certificates，可到证书页用正确密码重新导入")
+                                        self.showToast("证书导入失败（密码可能不是常见密码）：\(error.localizedDescription)。证书副本已保留在 文件 App → IPA GaN → Certificates，可到证书页用正确密码重新导入")
                                     }
                                 }
                             }
@@ -1866,6 +1870,47 @@ final class AppState: ObservableObject {
         // App 被替换），记录仍是"未签名"，而已签名产物已在 Signed/ 目录，首页
         // 出现"已签应用与待签名同时列出同一应用"的矛盾（用户实测）
         reconcileSignedFlags()
+    }
+
+    /// 218 只写 Documents/IPA，不维护 214 的导入记录。仅补齐缺失的文件，
+    /// 不覆盖手动改名、签名状态或原文件，也不触发自动签名与安装。
+    private func recoverUnindexedImports() {
+        let known = Set(importedApps.map(\.path))
+        importQueue.async {
+            let recovered = Self.unindexedImports(in: self.fileManager.contents(of: .ipa), excluding: known)
+            guard !recovered.isEmpty else { return }
+            DispatchQueue.main.async {
+                var paths = Set(self.importedApps.map(\.path))
+                let additions = recovered.filter {
+                    paths.insert($0.path).inserted && FileManager.default.fileExists(atPath: $0.path)
+                }
+                guard !additions.isEmpty else { return }
+                self.importedApps.append(contentsOf: additions)
+                self.store.saveImportedApps(self.importedApps)
+                self.reconcileSignedFlags()
+            }
+        }
+    }
+
+    static func unindexedImports(in files: [URL], excluding known: Set<String>) -> [AppInfo] {
+        let parser = IPAParser()
+        return files.compactMap { url in
+            guard !known.contains(url.path), ["ipa", "zip"].contains(url.pathExtension.lowercased()),
+                  !url.lastPathComponent.hasPrefix("."),
+                  let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+                  values.isRegularFile == true,
+                  let parsed = parser.lightweightParsedAppInfo(from: url, fileSize: values.fileSize.map { Int64($0) })
+            else { return nil }
+            defer { try? FileManager.default.removeItem(at: parsed.workDir) }
+            var app = parsed.info
+            guard !app.bundleID.isEmpty else { return nil }
+            if let icon = app.iconPath {
+                app.iconPath = IconPersistenceService.persist(
+                    iconPath: icon, baseName: url.deletingPathExtension().lastPathComponent
+                )
+            }
+            return app
+        }
     }
 
     /// 签名标志对账：为"签名产物已生成但 isSigned 未回写"的记录补齐状态。
@@ -2032,14 +2077,14 @@ final class AppState: ObservableObject {
         installedAppsRefreshQueue.async {
             // 列表按签名产物的修改时间倒序：最新签名的排最前；contents(of:) 已预取
             // contentModificationDateKey，此处读 resourceValues 不产生额外磁盘 IO
-            let datedURLs = self.fileManager.contents(of: .signed).map { url -> (URL, Date) in
-                let date = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?
-                    .contentModificationDate ?? .distantPast
-                return (url, date)
+            let datedURLs = self.fileManager.contents(of: .signed).map { url -> (URL, Date, Int64) in
+                let attributes = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
+                let size = attributes?.fileSize.map { Int64($0) } ?? self.fileManager.fileSize(at: url)
+                return (url, attributes?.contentModificationDate ?? .distantPast, size)
             }
             let apps = datedURLs
                 .sorted { $0.1 > $1.1 }
-                .map { self.makeInstalledAppInfo(from: $0.0, modifiedAt: $0.1) }
+                .map { self.makeInstalledAppInfo(from: $0.0, modifiedAt: $0.1, size: $0.2) }
             // 剪枝：已删除签名产物的缓存条目不再保留（防长期无限增长），有变化才落盘
             let alivePaths = Set(datedURLs.map { $0.0.path })
             var cacheChanged = false
@@ -2060,9 +2105,8 @@ final class AppState: ObservableObject {
     }
 
     /// 解析单个签名产物为完整 AppInfo；失败时回退旧逻辑（文件名 + isSigned）。
-    private func makeInstalledAppInfo(from url: URL, modifiedAt: Date) -> AppInfo {
+    private func makeInstalledAppInfo(from url: URL, modifiedAt: Date, size: Int64) -> AppInfo {
         let path = url.path
-        let size = fileManager.fileSize(at: url)
         loadInstalledAppCacheFromStoreIfNeeded()
         if let cached = installedAppParseCache[path], cached.mtime == modifiedAt, cached.size == size {
             // 图标可能因容器迁移失效（relocateImportedAppIconPaths 只重定位
@@ -2080,7 +2124,7 @@ final class AppState: ObservableObject {
         // 轻量解析优先（中央目录直读 Info.plist + 图标，毫秒级）：已签应用刷新
         // 对每个新产物都要解析一次，旧版首扫要整包解压（N 个大包 = N 次 GB 级
         // IO）；失败回退整包解析，最坏 = 旧行为
-        if let light = parser.lightweightParsedAppInfo(from: url) {
+        if let light = parser.lightweightParsedAppInfo(from: url, fileSize: size) {
             var info = light.info
             extractedRoot = light.workDir
             // 覆盖回签名产物自身：parseAppInfo 返回的 path 是 .app 内部路径、
