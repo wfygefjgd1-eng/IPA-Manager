@@ -6,7 +6,7 @@ enum Logger {
 
     static func log(_ message: String, level: OSLogType = .info, file: String = #file, line: Int = #line) {
         let fileName = (file as NSString).lastPathComponent
-        let log = OSLog(subsystem: subsystem, category: "IPA Manager")
+        let log = OSLog(subsystem: subsystem, category: "IPA GaN")
         os_log("%@ [%@:%d] %@", log: log, type: level, level.description, fileName, line, message)
         #if DEBUG
         print("[\(level.description)] \(fileName):\(line) \(message)")

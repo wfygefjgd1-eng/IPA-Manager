@@ -64,8 +64,8 @@ jobs:
 
       - name: Build (unsigned simulator build for verification)
         run: |
-          "$RUNNER_TEMP/build-ios" -project "IPA Manager.xcodeproj" \
-            -scheme "IPA Manager" \
+          "$RUNNER_TEMP/build-ios" -project "IPA GaN.xcodeproj" \
+            -scheme "IPA GaN" \
             -sdk iphonesimulator \
             -destination 'generic/platform=iOS Simulator' \
             -configuration Debug \
@@ -80,14 +80,14 @@ jobs:
           print(next(d["udid"] for runtime, group in reversed(list(devices.items()))
                      if ".iOS-" in runtime for d in group if d["name"].startswith("iPhone")))
           ')
-          "$RUNNER_TEMP/build-ios" -project "IPA Manager.xcodeproj" \
-            -scheme "IPA Manager" -destination "id=$simulator" \
+          "$RUNNER_TEMP/build-ios" -project "IPA GaN.xcodeproj" \
+            -scheme "IPA GaN" -destination "id=$simulator" \
             -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/PackageTests" test
 
       - name: Build unsigned device IPA
         run: |
-          "$RUNNER_TEMP/build-ios" -project "IPA Manager.xcodeproj" \
-            -scheme "IPA Manager" \
+          "$RUNNER_TEMP/build-ios" -project "IPA GaN.xcodeproj" \
+            -scheme "IPA GaN" \
             -sdk iphoneos \
             -destination 'generic/platform=iOS' \
             -configuration Release \
@@ -95,18 +95,21 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             build
           mkdir -p build/artifacts build/package/Payload
-          ditto "build/device/Build/Products/Release-iphoneos/IPA Manager.app" "build/package/Payload/IPA Manager.app"
-          ditto -c -k --keepParent build/package/Payload build/artifacts/IPA-Manager-unsigned.ipa
-          unzip -Z1 build/artifacts/IPA-Manager-unsigned.ipa | grep -Fx 'Payload/IPA Manager.app/Info.plist'
+          ditto "build/device/Build/Products/Release-iphoneos/IPA GaN.app" "build/package/Payload/IPA GaN.app"
+          plist="build/package/Payload/IPA GaN.app/Info.plist"
+          test "$(plutil -extract CFBundleDisplayName raw "$plist")" = "IPA GaN"
+          test "$(plutil -extract CFBundleName raw "$plist")" = "IPA GaN"
+          ditto -c -k --keepParent build/package/Payload build/artifacts/IPA-GaN-unsigned.ipa
+          unzip -Z1 build/artifacts/IPA-GaN-unsigned.ipa | grep -Fx 'Payload/IPA GaN.app/Info.plist'
           (
             cd build/artifacts
-            shasum -a 256 IPA-Manager-unsigned.ipa > IPA-Manager-unsigned.ipa.sha256
+            shasum -a 256 IPA-GaN-unsigned.ipa > IPA-GaN-unsigned.ipa.sha256
           )
 
       - name: Upload Build Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: IPA-Manager-Build
+          name: IPA-GaN-Build
           path: |
             build/artifacts
           if-no-files-found: error
@@ -120,7 +123,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: IPA-Manager-Build
+          name: IPA-GaN-Build
           path: artifacts
 
       - name: Publish GitHub Release
@@ -130,7 +133,7 @@ jobs:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
           gh release create "$RELEASE_TAG" \
-            artifacts/IPA-Manager-unsigned.ipa \
-            artifacts/IPA-Manager-unsigned.ipa.sha256 \
-            --verify-tag --title "IPA Manager $RELEASE_TAG" \
-            --notes "此版本提供未签名的 IPA 与 SHA-256 校验文件。安装前需要签名。"
+            artifacts/IPA-GaN-unsigned.ipa \
+            artifacts/IPA-GaN-unsigned.ipa.sha256 \
+            --verify-tag --title "IPA GaN $RELEASE_TAG" \
+            --notes "IPA GaN 全面更新应用库、导入、下载和签名流程，优化大文件处理和下载列表刷新。提供未签名 IPA 和 SHA-256 校验文件。安装前需要签名。"

@@ -1,4 +1,4 @@
-name: IPA Manager
+name: IPA GaN
 options:
   bundleIdPrefix: com.ipamanager
   deploymentTarget:
@@ -13,13 +13,13 @@ settings:
     SWIFT_VERSION: "5.0"
     DEVELOPMENT_TEAM: ""
     CODE_SIGN_STYLE: Automatic
-    MARKETING_VERSION: "1.0.217"
-    CURRENT_PROJECT_VERSION: "217"
+    MARKETING_VERSION: "1.0.218"
+    CURRENT_PROJECT_VERSION: "218"
     TARGETED_DEVICE_FAMILY: "1"
     ENABLE_BITCODE: NO
     GENERATE_INFOPLIST_FILE: NO
 targets:
-  IPA Manager:
+  IPA GaN:
     type: application
     platform: iOS
     sources:
@@ -72,7 +72,8 @@ targets:
     info:
       path: Sources/Info.plist
       properties:
-        CFBundleDisplayName: IPA Manager
+        CFBundleDisplayName: IPA GaN
+        CFBundleName: IPA GaN
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         UIFileSharingEnabled: true
@@ -85,12 +86,12 @@ targets:
           - UIInterfaceOrientationPortrait
         UILaunchScreen:
           UIColorName: ""
-  IPA Manager Tests:
+  IPA GaN Tests:
     type: bundle.unit-test
     platform: iOS
     sources: [Tests]
     dependencies:
-      - target: IPA Manager
+      - target: IPA GaN
       - package: ZIPFoundation
     settings:
       base:
@@ -98,13 +99,13 @@ targets:
         HEADER_SEARCH_PATHS: "$(SRCROOT)/Vendor/zsign/ios"
         PRODUCT_BUNDLE_IDENTIFIER: com.ipamanager.tests
 schemes:
-  IPA Manager:
+  IPA GaN:
     build:
       targets:
-        IPA Manager: all
+        IPA GaN: all
     test:
       targets:
-        - IPA Manager Tests
+        - IPA GaN Tests
     run:
       config: Debug
     archive:

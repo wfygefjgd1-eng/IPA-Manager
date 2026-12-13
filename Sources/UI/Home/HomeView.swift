@@ -19,7 +19,7 @@ struct HomeView: View {
                 }
                 .padding()
             }
-            .navigationTitle("IPA Manager")
+            .navigationTitle("IPA GaN")
             .sheet(isPresented: $showBrowser) { BrowserView() }
             .fileImporter(
                 isPresented: $showFileImporter,

@@ -50,7 +50,7 @@ final class ServerIdentityProvider {
         let query: [String: Any] = [
             kSecClass as String: kSecClassCertificate,
             kSecValueRef as String: cert,
-            kSecAttrLabel as String: "IPA Manager Server Cert"
+            kSecAttrLabel as String: "IPA GaN Server Cert"
         ]
         SecItemAdd(query as CFDictionary, nil)
     }

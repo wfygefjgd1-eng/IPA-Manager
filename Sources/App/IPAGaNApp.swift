@@ -1,7 +1,7 @@
 import SwiftUI
 
 @main
-struct IPAManagerApp: App {
+struct IPAGaNApp: App {
     @StateObject private var appState = AppState()
 
     init() {

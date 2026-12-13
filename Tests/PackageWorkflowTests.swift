@@ -1,6 +1,6 @@
 import XCTest
 import ZIPFoundation
-@testable import IPA_Manager
+@testable import IPA_GaN
 
 final class PackageWorkflowTests: XCTestCase {
     private var folder: URL!
