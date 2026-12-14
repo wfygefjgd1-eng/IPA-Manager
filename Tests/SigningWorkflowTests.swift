@@ -67,34 +67,50 @@ final class SigningWorkflowTests: XCTestCase {
         }
 
         for overrideID in ["", "org.example.qa"] {
-            var progress = [Double]()
-            let path: String = try await withCheckedThrowingContinuation { continuation in
-                state.signApp(app, certificate: certificate, profile: profile, bundleIDOverride: overrideID,
-                              progress: { value, _ in progress.append(value) },
-                              completion: { continuation.resume(with: $0) })
-            }
-            defer { try? FileManager.default.removeItem(atPath: path) }
-            XCTAssertEqual(state.signingTasks.last?.status, .success)
-            XCTAssertEqual(state.signingTasks.last?.outputPath, path)
-            XCTAssertEqual(progress.last, 1.0)
-            XCTAssertEqual(progress.filter { $0 == 1.0 }.count, 1)
-            XCTAssertTrue(progress.contains { $0 >= 0.85 && $0 < 1 })
-            let archive = try Archive(url: URL(fileURLWithPath: path), accessMode: .read)
-            func read(_ entryPath: String) throws -> Data {
-                let entry = try XCTUnwrap(archive[entryPath], "Missing \(entryPath)")
-                var bytes = Data()
-                let crc = try archive.extract(entry) { bytes.append($0) }
-                XCTAssertEqual(crc, entry.checksum)
-                return bytes
-            }
             let identifier = overrideID.isEmpty ? "com.ipamanager.app" : overrideID
-            let root = "Payload/IPA GaN.app/"
-            for (suffix, folder) in [("", root), (".Share", root + "PlugIns/IPA GaN Share.appex/"),
-                                      (".Action", root + "PlugIns/IPA GaN Action.appex/")] {
-                let info = try PropertyListSerialization.propertyList(from: read(folder + "Info.plist"), format: nil)
-                XCTAssertEqual((info as? [String: Any])?["CFBundleIdentifier"] as? String, identifier + suffix)
-                XCTAssertEqual(try read(folder + "embedded.mobileprovision"), expectedProfile)
-                XCTAssertFalse(try read(folder + "_CodeSignature/CodeResources").isEmpty)
+            let started = Date()
+            let diagnostics = SigningEngine.diagnosticsQueue
+            // 确定性复现签名后立即移走文件的场景，诊断仍应读到原包中的两个扩展。
+            do {
+                diagnostics.suspend()
+                defer { diagnostics.resume() }
+                var progress = [Double]()
+                let path: String = try await withCheckedThrowingContinuation { continuation in
+                    state.signApp(app, certificate: certificate, profile: profile, bundleIDOverride: overrideID,
+                                  progress: { value, _ in progress.append(value) },
+                                  completion: { continuation.resume(with: $0) })
+                }
+                defer { XCTAssertNoThrow(try FileManager.default.removeItem(atPath: path)) }
+                XCTAssertEqual(state.signingTasks.last?.status, .success)
+                XCTAssertEqual(state.signingTasks.last?.outputPath, path)
+                XCTAssertEqual(progress.last, 1.0)
+                XCTAssertEqual(progress.filter { $0 == 1.0 }.count, 1)
+                XCTAssertTrue(progress.contains { $0 >= 0.85 && $0 < 1 })
+                let archive = try Archive(url: URL(fileURLWithPath: path), accessMode: .read)
+                func read(_ entryPath: String) throws -> Data {
+                    let entry = try XCTUnwrap(archive[entryPath], "Missing \(entryPath)")
+                    var bytes = Data()
+                    let crc = try archive.extract(entry) { bytes.append($0) }
+                    XCTAssertEqual(crc, entry.checksum)
+                    return bytes
+                }
+                let root = "Payload/IPA GaN.app/"
+                for (suffix, folder) in [("", root), (".Share", root + "PlugIns/IPA GaN Share.appex/"),
+                                          (".Action", root + "PlugIns/IPA GaN Action.appex/")] {
+                    let info = try PropertyListSerialization.propertyList(from: read(folder + "Info.plist"), format: nil)
+                    XCTAssertEqual((info as? [String: Any])?["CFBundleIdentifier"] as? String, identifier + suffix)
+                    XCTAssertEqual(try read(folder + "embedded.mobileprovision"), expectedProfile)
+                    XCTAssertFalse(try read(folder + "_CodeSignature/CodeResources").isEmpty)
+                }
+            }
+            let finished = expectation(description: "Signature diagnostics completed")
+            diagnostics.async { finished.fulfill() }
+            await fulfillment(of: [finished], timeout: 15)
+            let records = ExternalDeliveryJournal.getEntries().filter { $0.timestamp >= started }
+            for suffix in [".Share", ".Action"] {
+                let record = try XCTUnwrap(records.first { $0.event.contains("bundleID=\(identifier)\(suffix) ") })
+                XCTAssertEqual(record.level.rawValue, "ok", record.event)
+                XCTAssertTrue(record.event.contains("AppGroup=有"), record.event)
             }
         }
     }

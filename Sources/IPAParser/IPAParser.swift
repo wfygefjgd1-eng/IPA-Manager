@@ -205,7 +205,7 @@ final class IPAParser {
     }
 
     /// 优先级与 findAppBundle 一致。只接受顶层应用，不把嵌套应用当成主程序。
-    private func mainPlist(in archive: Archive) throws -> (entry: Entry, plist: [String: Any]) {
+    func mainPlist(in archive: Archive) throws -> (entry: Entry, plist: [String: Any]) {
         var best: (entry: Entry, rank: Int)?
         for entry in archive where entry.type == .file && entry.path.hasSuffix("/Info.plist") {
             let parts = entry.path.components(separatedBy: "/")
@@ -218,17 +218,33 @@ final class IPAParser {
             if rank == 0 { break }
         }
         guard let entry = best?.entry else { throw AppError.operationFailed("未找到应用的 Info.plist") }
+        return (entry, try Self.readPlist(entry, in: archive))
+    }
+
+    /// 主应用和扩展的元数据都在内存中限量读取，校验通过后才交给解析器。
+    static func readMetadata(_ entry: Entry, in archive: Archive) throws -> Data {
+        let limit = 16 * 1024 * 1024
+        guard entry.type == .file, entry.uncompressedSize <= UInt64(limit) else {
+            throw AppError.operationFailed("应用元数据格式不正确或过大")
+        }
         var data = Data()
         let checksum = try archive.extract(entry) { chunk in
-            guard data.count + chunk.count <= 16 * 1024 * 1024 else {
-                throw AppError.operationFailed("Info.plist 过大")
+            guard chunk.count <= limit - data.count else {
+                throw AppError.operationFailed("应用元数据过大")
             }
             data.append(chunk)
         }
-        guard checksum == entry.checksum,
-              let plist = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
+        guard checksum == entry.checksum, UInt64(data.count) == entry.uncompressedSize else {
+            throw AppError.operationFailed("应用元数据校验失败")
+        }
+        return data
+    }
+
+    static func readPlist(_ entry: Entry, in archive: Archive) throws -> [String: Any] {
+        let data = try readMetadata(entry, in: archive)
+        guard let plist = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
         else { throw AppError.operationFailed("Info.plist 校验失败") }
-        return (entry, plist)
+        return plist
     }
 
     /// 安装和同名判断只读元数据，不为图标遍历所有文件。

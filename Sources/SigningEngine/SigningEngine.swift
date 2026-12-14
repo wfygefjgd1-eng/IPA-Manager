@@ -25,6 +25,9 @@ final class SigningEngine: SigningEngineProtocol {
     /// 统一在此队列执行，进程级互斥。
     static let zsignQueue = DispatchQueue(label: "com.ipamanager.zsign", qos: .userInitiated)
 
+    /// 诊断独占已打开的归档句柄，避免和后续签名争用文件或阻塞安装。
+    static let diagnosticsQueue = DispatchQueue(label: "com.ipamanager.signing.diagnostics", qos: .utility)
+
     private let fileManager = AppFileManager.shared
     private let certManager = CertificateManager.shared
     private let zipManager = ZipManager.shared
@@ -231,114 +234,79 @@ final class SigningEngine: SigningEngineProtocol {
         }
 
         do {
-            guard let info = IPAParser().lightweightAppInfo(from: stagingURL),
-                  !info.bundleID.isEmpty,
-                  bundleIDOverride.isEmpty || info.bundleID == bundleIDOverride else {
+            guard let archive = try? Archive(url: stagingURL, accessMode: .read),
+                  let (entry, plist) = try? IPAParser().mainPlist(in: archive),
+                  let bundleID = plist["CFBundleIdentifier"] as? String, !bundleID.isEmpty,
+                  bundleIDOverride.isEmpty || bundleID == bundleIDOverride else {
                 throw AppError.signFailed("签名产物无法读取或 Bundle ID 与预期不符，请重新签名")
             }
             try disk.moveItem(at: stagingURL, to: outputURL)
+            // 同目录改名不影响已打开的文件。诊断接手这个句柄，之后用户立即移动或
+            // 删除产物也不会读到另一个包。签名队列自此不再访问 archive。
+            let appDirectory = (entry.path as NSString).deletingLastPathComponent
+            Self.diagnosticsQueue.async {
+                Self.verifyAppexProvisioning(in: archive, appDirectory: appDirectory, bundleID: bundleID)
+            }
         } catch {
             smoother.abort()
             throw error
         }
-        // 显式收尾：zsign 可能只回调到 85% 就完成（不保证回调 100%），
-        // 若不主动告知，smoother 的蠕动定时器会继续空转（泄漏 + UI 空转）。
         smoother.complete()
         Logger.info("签名完成: \(outputURL.path)")
-        // 签名产物校验与诊断：detached 执行，不阻塞安装发起。字符串处理全部走
-        // NSString/components——zip 条目名可能来自非 UTF-8 编码的压缩包，Swift
-        // String 的手写索引/切片在 iOS 27 beta 有致命崩溃前科（EXC_BREAKPOINT
-        // String.index after，上一版校验实现的教训），这里绝不再出现。
-        let verifySource = sourcePath
-        DispatchQueue.global(qos: .utility).async {
-            Self.verifyAppexProvisioning(outputIPA: outputURL, sourceIPAPath: verifySource)
-        }
         return outputURL.path
     }
 
-    /// 签名产物校验与诊断（以最终 IPA 为准）：
-    /// - 主 App bundle id
-    /// - 每个 PlugIns/*.appex 的 bundle id、embedded.mobileprovision 是否嵌入、
-    ///   描述文件内是否含 App Group
-    /// 结果写入 Logger 与投递日志（跨启动可查）。字符串处理只用
-    /// components(separatedBy:)/NSString，不含任何手写 String 索引。
-    private static func verifyAppexProvisioning(outputIPA: URL, sourceIPAPath: String) {
-        guard let entries = try? ZipManager.shared.listEntryPaths(archiveURL: outputIPA) else {
-            Logger.warning("签名产物校验: 无法读取 IPA 中央目录，跳过扩展检查")
-            return
-        }
-        let entrySet = Set(entries)
-
-        // 主 App bundle id：Payload/<App>.app/Info.plist
-        var mainBundleID = "?"
-        for entry in entries where entry.hasPrefix("Payload/") && entry.hasSuffix(".app/Info.plist") {
-            if let value = Self.plistEntryValue(entryPath: entry, in: outputIPA, key: "CFBundleIdentifier") {
-                mainBundleID = value
-                break
-            }
-        }
-        Logger.info("签名产物校验: 主 App bundle id = \(mainBundleID)")
-
-        // 顶层扩展目录：Payload/<App>.app/PlugIns/<X>.appex/（严格一级，
-        // 与 zsign 的 profile 嵌入范围一致）
-        var appexDirs = Set<String>()
-        for entry in entries {
-            let comps = entry.components(separatedBy: "/")
-            guard let idx = comps.firstIndex(where: { $0.hasSuffix(".appex") }),
-                  idx > 0, comps[idx - 1] == "PlugIns" else { continue }
-            let dir = comps[0...idx].joined(separator: "/") + "/"
-            appexDirs.insert(dir)
-        }
-        guard !appexDirs.isEmpty else {
-            Logger.warning("签名产物校验: 产物内未发现 PlugIns/*.appex（分享/动作入口将不存在）")
-            ExternalDeliveryJournal.record("签名产物校验: 未发现扩展（PlugIns/*.appex 缺失）", level: .error)
-            return
-        }
-
-        // 逐 appex 校验：profile 嵌入 + bundle id + 描述文件内 App Group
-        for dir in appexDirs.sorted() {
-            let name = dir.components(separatedBy: "/").filter { $0.hasSuffix(".appex") }.first ?? dir
-            let profileEntry = dir + "embedded.mobileprovision"
-            let hasProfile = entrySet.contains(profileEntry)
-            var bundleID = "?"
-            var hasGroups = false
-            if hasProfile, entrySet.contains(dir + "Info.plist") {
-                bundleID = Self.plistEntryValue(entryPath: dir + "Info.plist", in: outputIPA, key: "CFBundleIdentifier") ?? "?"
-                if let provData = Self.extractEntryData(entryPath: profileEntry, in: outputIPA) {
-                    hasGroups = !AppGroup.groupsInProvisionData(provData).isEmpty
-                }
-            }
-            let ok = hasProfile && hasGroups
-            Logger.info("签名产物校验: \(name) bundleID=\(bundleID) 描述文件=\(hasProfile ? "已嵌入" : "缺失") AppGroup=\(hasGroups ? "有" : "无")")
-            ExternalDeliveryJournal.record(
-                "扩展签名结果: \(name) bundleID=\(bundleID) 描述文件=\(hasProfile ? "已嵌入" : "缺失") AppGroup=\(hasGroups ? "有" : "无")",
-                level: ok ? .ok : .error
-            )
-        }
+    private struct ExtensionEntries {
+        var info: Entry?
+        var profile: Entry?
     }
 
-    /// 从 zip 内提取单个条目的原始数据（临时文件中转，用后即删）
-    private static func extractEntryData(entryPath: String, in archiveURL: URL) -> Data? {
-        let tempURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("verify-\(UUID().uuidString)")
+    /// 只检查当前主应用的直接扩展。一次校验中央目录并收集条目，避免每个
+    /// Info.plist 和描述文件都重新打开、遍历整个 IPA 和写临时文件。
+    private static func verifyAppexProvisioning(in archive: Archive, appDirectory: String, bundleID: String) {
+        Logger.info("签名产物校验: 主 App bundle id = \(bundleID)")
+        let plugins = appDirectory + "/PlugIns"
+        let prefix = plugins + "/"
+        var extensions: [String: ExtensionEntries] = [:]
         do {
-            try ZipManager.shared.extractEntry(archiveURL: archiveURL, entryPath: entryPath, to: tempURL)
-            let data = try? Data(contentsOf: tempURL)
-            try? FileManager.default.removeItem(at: tempURL)
-            return data
+            try ZipManager.shared.validateEntries(in: archive) { entry in
+                guard entry.type == .file, entry.path.hasPrefix(prefix) else { return }
+                let path = entry.path as NSString
+                let parent = path.deletingLastPathComponent as NSString
+                guard parent.pathExtension == "appex", parent.deletingLastPathComponent == plugins else { return }
+                let name = parent.lastPathComponent
+                var files = extensions[name] ?? ExtensionEntries()
+                switch path.lastPathComponent {
+                case "Info.plist": files.info = entry
+                case "embedded.mobileprovision": files.profile = entry
+                default: break
+                }
+                extensions[name] = files
+            }
         } catch {
-            try? FileManager.default.removeItem(at: tempURL)
-            return nil
+            Logger.warning("签名产物校验: 无法校验 IPA 中央目录，跳过扩展检查 (\(error.localizedDescription))")
+            return
         }
-    }
+        if extensions.isEmpty {
+            // 一般应用可以没有扩展，只有本应用缺少两个分享入口需要提示。
+            if bundleID == Bundle.main.bundleIdentifier {
+                Logger.warning("签名产物校验: 产物内未发现 PlugIns/*.appex（分享/动作入口将不存在）")
+                ExternalDeliveryJournal.record("签名产物校验: 未发现扩展（PlugIns/*.appex 缺失）", level: .error)
+            }
+            return
+        }
 
-    /// 读取 zip 内 plist 条目的指定顶层 key（字符串值）
-    private static func plistEntryValue(entryPath: String, in archiveURL: URL, key: String) -> String? {
-        guard let data = extractEntryData(entryPath: entryPath, in: archiveURL),
-              let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any] else {
-            return nil
+        for (name, files) in extensions.sorted(by: { $0.key < $1.key }) {
+            let plist = files.info.flatMap { try? IPAParser.readPlist($0, in: archive) }
+            let identifier = plist?["CFBundleIdentifier"] as? String
+            let profile = files.profile.flatMap { try? IPAParser.readMetadata($0, in: archive) }
+            let hasGroups = profile.map { !AppGroup.groupsInProvisionData($0).isEmpty } ?? false
+            let status = files.profile == nil ? "缺失" : (profile == nil ? "无法读取" : "已嵌入")
+            let ok = identifier?.isEmpty == false && hasGroups
+            let summary = "\(name) bundleID=\(identifier ?? "?") 描述文件=\(status) AppGroup=\(hasGroups ? "有" : "无")"
+            Logger.info("签名产物校验: \(summary)")
+            ExternalDeliveryJournal.record("扩展签名结果: \(summary)", level: ok ? .ok : .error)
         }
-        return plist[key] as? String
     }
 
     /// 用系统 Security 框架（SecPKCS12Import）解开 p12 并把私钥导出为 PEM 文件。

@@ -79,6 +79,19 @@ final class PackageWorkflowTests: XCTestCase {
         XCTAssertThrowsError(try IPAParser().parseAppInfo(fileURL: url))
     }
 
+    func testSingleEntryExtraction() throws {
+        let url = try package()
+        let zip = ZipManager.shared
+        let paths = try zip.listEntryPaths(archiveURL: url)
+        let entry = "Payload/Demo.app/AppIcon@3x.png"
+        XCTAssertTrue(paths.contains(entry))
+        let output = folder.appendingPathComponent("extracted/icon.png")
+        try zip.extractEntry(archiveURL: url, entryPath: entry, to: output)
+        XCTAssertEqual(try Data(contentsOf: output), iconData)
+        XCTAssertThrowsError(try zip.extractEntry(archiveURL: url, entryPath: "missing.png", to: output))
+        XCTAssertEqual(try Data(contentsOf: output), iconData)
+    }
+
     func testZIPContainingIPA() throws {
         let source = try package()
         let wrapper = folder.appendingPathComponent("下载 文件.zip")

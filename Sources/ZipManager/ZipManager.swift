@@ -84,8 +84,9 @@ final class ZipManager {
     /// 反斜杠/体积上限），含非法条目的包直接抛 ZipError。
     func listEntryPaths(archiveURL: URL) throws -> [String] {
         try validateZipHeader(at: archiveURL)
-        let (archive, _) = try validateAndGetArchive(at: archiveURL)
-        return archive.map { $0.path }
+        var paths = [String]()
+        _ = try validateAndGetArchive(at: archiveURL) { paths.append($0.path) }
+        return paths
     }
 
     /// 把压缩包中指定路径的单个条目解出到目标 URL（其余条目不落盘）。
@@ -95,8 +96,11 @@ final class ZipManager {
     /// 安全校验，穿越/符号链接条目在 validateAndGetArchive 中已被拒绝）。
     func extractEntry(archiveURL: URL, entryPath: String, to targetURL: URL) throws {
         try validateZipHeader(at: archiveURL)
-        let (archive, _) = try validateAndGetArchive(at: archiveURL)
-        guard let entry = archive.first(where: { $0.path == entryPath }) else {
+        var match: Entry?
+        let (archive, _) = try validateAndGetArchive(at: archiveURL) { entry in
+            if match == nil && entry.path == entryPath { match = entry }
+        }
+        guard let entry = match else {
             throw ZipError.corrupted("压缩包内未找到条目: \(entryPath)")
         }
         guard entry.type == .file else {
@@ -135,13 +139,16 @@ final class ZipManager {
 
     /// 合并 zip-slip / symlink / 数量与体积上限检查，同时计算 totalBytes，
     /// 避免校验与解压各自再开一次 Archive 的多次遍历。
-    private func validateAndGetArchive(at archiveURL: URL) throws -> (Archive, UInt64) {
+    private func validateAndGetArchive(at archiveURL: URL, collect: (Entry) -> Void = { _ in }) throws -> (Archive, UInt64) {
         guard let archive = try? Archive(url: archiveURL, accessMode: .read) else {
             throw ZipError.corrupted("ZIP 文件无法读取")
         }
-        // Archive 由 deinit 自动关闭（部分 ZIPFoundation 版本无公开 close()，
-        // 不调用可避免编译差异；只读遍历在函数作用域内完成）。
+        return (archive, try validateEntries(in: archive, collect: collect))
+    }
 
+    /// 可在安全检查的同一次遍历中收集感兴趣的条目。全部通过后才读取条目内容。
+    @discardableResult
+    func validateEntries(in archive: Archive, collect: (Entry) -> Void) throws -> UInt64 {
         var totalBytes: UInt64 = 0
         var entryCount = 0
         let maxEntries = Limits.maxEntries
@@ -186,8 +193,9 @@ final class ZipManager {
             if totalBytes > maxTotalBytes {
                 throw ZipError.corrupted("ZIP 解压体积超出安全上限，已停止")
             }
+            collect(entry)
         }
-        return (archive, totalBytes)
+        return totalBytes
     }
 
     /// 符号链接检测：优先使用 ZIPFoundation 的 entry.type，失败时回落到
