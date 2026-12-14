@@ -5,6 +5,8 @@ import ZIPFoundation
 final class PackageWorkflowTests: XCTestCase {
     private let manager = FileManager.default
     private var folder: URL!
+    // 有效的 2×2 PNG，覆盖读取和实际缩略图解码。
+    private let iconData = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEklEQVR4nGMQMgmrmLWHAUIBAB00BNV1bk+wAAAAAElFTkSuQmCC")!
 
     override func setUpWithError() throws {
         folder = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -24,7 +26,7 @@ final class PackageWorkflowTests: XCTestCase {
                                     "CFBundleVersion": "42", "CFBundleIconFiles": ["AppIcon"]]
         let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .binary, options: 0)
         try data.write(to: app.appendingPathComponent("Info.plist"))
-        try Data([1, 2, 3]).write(to: app.appendingPathComponent("AppIcon@3x.png"))
+        try iconData.write(to: app.appendingPathComponent("AppIcon@3x.png"))
         if large {
             try Data(repeating: 0x41, count: 32 * 1024 * 1024).write(to: app.appendingPathComponent("LargeAsset"))
         }
@@ -33,7 +35,8 @@ final class PackageWorkflowTests: XCTestCase {
         return archive
     }
 
-    func testIPAReadsMetadataAndOneIcon() throws {
+    @MainActor
+    func testIPAReadsMetadataAndOneIcon() async throws {
         let url = try package()
         let result = try XCTUnwrap(IPAParser().lightweightParsedAppInfo(from: url))
         defer { try? manager.removeItem(at: result.workDir) }
@@ -41,7 +44,8 @@ final class PackageWorkflowTests: XCTestCase {
         XCTAssertEqual(result.info.name, "示例")
         XCTAssertEqual(result.info.size, Int64(try Data(contentsOf: url).count))
         let icon = URL(fileURLWithPath: try XCTUnwrap(result.info.iconPath))
-        XCTAssertEqual(try Data(contentsOf: icon), Data([1, 2, 3]))
+        XCTAssertEqual(try Data(contentsOf: icon), iconData)
+        XCTAssertNotNil(AppIconView.loadIcon(at: icon.path, targetSize: 48, scale: 2))
     }
 
     func testMetadataReadOnLargeArchive() throws {

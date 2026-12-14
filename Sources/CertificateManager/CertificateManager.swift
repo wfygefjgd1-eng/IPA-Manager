@@ -216,15 +216,18 @@ final class CertificateManager {
         return try readCertificateViaSecurityFramework(data: data, password: password)
     }
 
-    private func readCertificateViaOpenSSL(from url: URL, password: String) throws -> CertificateInfo {
-        var info = ZSignP12Info()
-
-        let result = url.path.withCString { p12Path in
+    // 导入和签名前的兼容性检查使用同一个解析器，均在 zsignQueue 执行。
+    static func readP12Info(from url: URL, password: String, into info: inout ZSignP12Info) -> Int32 {
+        url.path.withCString { p12Path in
             password.withCString { pwd in
                 zsign_p12_info(p12Path, pwd, &info)
             }
         }
+    }
 
+    private func readCertificateViaOpenSSL(from url: URL, password: String) throws -> CertificateInfo {
+        var info = ZSignP12Info()
+        let result = Self.readP12Info(from: url, password: password, into: &info)
         switch result {
         case 0:
             var certInfo = CertificateInfo()

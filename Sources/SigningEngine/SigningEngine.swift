@@ -115,15 +115,13 @@ final class SigningEngine: SigningEngineProtocol {
             try? fileManager.deleteItem(at: p12URL)
         }
 
-        // 首选：把 p12 里的私钥导出为 PEM 私钥文件（绕开 iOS 静态 OpenSSL 对
-        // PBES2/AES p12 的 PKCS12_parse 失败问题）；返回 nil（EC 曲线不支持/
-        // 系统解析失败）则回退直接用 p12 文件。zsign 的 ZSignAsset::Init 在 certPath
-        // 为空时会自动从描述文件的 DeveloperCertificates 里找与私钥配对的证书。
-        // 注意：这里必须传播 throw——exportPrivateKeyPEM 只对"确定性失败"抛错
-        // （密码不正确：系统解不开，OpenSSL 用同一个密码同样解不开，早失败并
-        // 给出精确中文诊断，而不是落到 zsign 的泛化错误）；其余失败在函数内部
-        // 记日志后返回 nil 走回退（系统不支持的旧式加密 p12，OpenSSL 反而可能解析）。
-        let keyFileURL = try exportPrivateKeyPEM(from: p12URL, password: certPassword)
+        // 优先传完整 P12，保留签署主应用和扩展所需的中间证书链。
+        // 仅当内置 OpenSSL 无法解析该格式时，才用系统 Security 导出 PEM 私钥。
+        var p12Info = ZSignP12Info()
+        var keyFileURL: URL?
+        if CertificateManager.readP12Info(from: p12URL, password: certPassword, into: &p12Info) != 0 {
+            keyFileURL = try exportPrivateKeyPEM(from: p12URL, password: certPassword)
+        }
         defer {
             if let keyFileURL = keyFileURL {
                 try? fileManager.deleteItem(at: keyFileURL)
