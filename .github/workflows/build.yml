@@ -106,9 +106,39 @@ jobs:
           print(next(d["udid"] for runtime, group in reversed(list(devices.items()))
                      if ".iOS-" in runtime for d in group if d["name"].startswith("iPhone")))
           ')
+          echo "TEST_DEVICE=$simulator" >> "$GITHUB_ENV"
           bash scripts/build-ios.sh -destination "id=$simulator" -configuration Debug \
-            -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/PackageTests" \
-            ONLY_ACTIVE_ARCH=YES test
+            -derivedDataPath build/tests -parallel-testing-enabled NO \
+            -resultBundlePath "$RUNNER_TEMP/PackageTests" ONLY_ACTIVE_ARCH=YES test
+
+      - name: Recheck navigation in dark mode with large text
+        run: |
+          xcrun simctl bootstatus "$TEST_DEVICE" -b
+          xcrun simctl ui "$TEST_DEVICE" appearance dark
+          xcrun simctl ui "$TEST_DEVICE" content_size extra-extra-extra-large
+          bash scripts/build-ios.sh -destination "id=$TEST_DEVICE" -configuration Debug \
+            -derivedDataPath build/tests -parallel-testing-enabled NO \
+            -only-testing:"IPA GaN UI Tests/AppNavigationTests/testHomeTabsAndAbout" \
+            -resultBundlePath "$RUNNER_TEMP/DarkTests" ONLY_ACTIVE_ARCH=YES test-without-building
+
+      - name: Export UI screenshots
+        if: always()
+        run: |
+          for suite in PackageTests DarkTests; do
+            bundle="$RUNNER_TEMP/$suite"
+            if [[ -d "$bundle.xcresult" ]]; then bundle="$bundle.xcresult"; fi
+            if [[ -d "$bundle" ]]; then
+              python3 scripts/export-ui-previews.py "$bundle" "build/previews/$suite"
+            fi
+          done
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: IPA-GaN-UI
+          path: build/previews
+          if-no-files-found: warn
+          retention-days: 14
 
       - uses: actions/upload-artifact@v4
         with:

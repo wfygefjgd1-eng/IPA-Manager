@@ -26,8 +26,7 @@ struct CertificatesView: View {
                 certificatesSection
                 profilesSection
             }
-            .listStyle(.plain)
-            .scrollContentBackground(.hidden)
+            .listStyle(.insetGrouped)
             .navigationTitle("证书管理")
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 importFloatingBar
@@ -84,9 +83,6 @@ struct CertificatesView: View {
                 }
             }
         }
-        // 毛玻璃背景：置于 NavigationView 外层，列表/空态/导航栏区域统一一个底色，
-        // 列表已用 scrollContentBackground(.hidden) 透出其上的玻璃质感
-        .background(GlassBackground().ignoresSafeArea())
     }
 
     private var certificatesSection: some View {
@@ -94,8 +90,9 @@ struct CertificatesView: View {
             if appState.certificates.isEmpty {
                 emptyCard(
                     icon: "key.fill",
-                    title: "暂无企业证书",
-                    subtitle: "点击此处导入证书\n支持 P12 / PFX 或 zip 一键导入"
+                    tint: .indigo,
+                    title: "导入企业证书",
+                    subtitle: "支持 P12、PFX 或 ZIP"
                 ) {
                     // 无证书：点击空态框直达「选择企业证书」
                     importTarget = .certificate
@@ -105,9 +102,6 @@ struct CertificatesView: View {
             } else {
                 ForEach(appState.certificates) { certificate in
                     certificateRow(certificate)
-                        .listRowInsets(EdgeInsets(top: 5, leading: 16, bottom: 5, trailing: 16))
-                        .listRowSeparator(.hidden)
-                        .listRowBackground(Color.clear)
                 }
                 .onDelete { indexSet in
                     // 快照待删证书再统一删除，避免循环内数组缩短导致删错/越界
@@ -121,7 +115,7 @@ struct CertificatesView: View {
                 }
             }
         } header: {
-            sectionHeader(icon: "key.fill", title: "企业证书", hint: "点按设为默认")
+            sectionHeader("企业证书", isEmpty: appState.certificates.isEmpty)
         }
     }
 
@@ -130,8 +124,9 @@ struct CertificatesView: View {
             if appState.profiles.isEmpty {
                 emptyCard(
                     icon: "doc.badge.gearshape",
-                    title: "暂无描述文件",
-                    subtitle: "点击此处导入描述文件\n支持 zip 或单独 mobileprovision"
+                    tint: .blue,
+                    title: "导入描述文件",
+                    subtitle: "支持 mobileprovision 或 ZIP"
                 ) {
                     // 无描述文件：点击空态框直达「选择描述文件」
                     importTarget = .profile
@@ -141,9 +136,6 @@ struct CertificatesView: View {
             } else {
                 ForEach(appState.profiles) { profile in
                     profileRow(profile)
-                        .listRowInsets(EdgeInsets(top: 5, leading: 16, bottom: 5, trailing: 16))
-                        .listRowSeparator(.hidden)
-                        .listRowBackground(Color.clear)
                 }
                 .onDelete { indexSet in
                     // 快照待删描述文件再统一删除，避免循环内数组缩短导致删错/越界
@@ -157,38 +149,27 @@ struct CertificatesView: View {
                 }
             }
         } header: {
-            sectionHeader(icon: "doc.badge.gearshape", title: "描述文件", hint: "点按设为默认")
+            sectionHeader("描述文件", isEmpty: appState.profiles.isEmpty)
         }
     }
 
-    /// 底部悬浮「一键导入证书」：低调极简，单个中性浅底胶囊，无彩色底、无外层轮廓/光晕。
-    /// 证书页用户很少进，画面感不需要强：不套 FloatingActionBar 的半透明容器，
-    /// 避免"蓝底 + 外圈轮廓"双层叠套的观感。
     private var importFloatingBar: some View {
         Button {
-            // 全类型导入（zip/p12/pfx/mobileprovision）
             importTarget = nil
             showImporter = true
         } label: {
-            HStack(spacing: 8) {
-                Image(systemName: "square.and.arrow.down")
-                    .font(.system(size: 17, weight: .semibold))
-                Text("一键导入证书")
-                    .font(.headline.weight(.semibold))
-            }
-            .foregroundColor(.primary)
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 12)
-            .padding(.horizontal, 16)
-            .background(
-                Capsule()
-                    .fill(Color.primary.opacity(0.07))
-            )
+            Label("一键导入证书", systemImage: "square.and.arrow.down")
+                .font(.headline)
+                .frame(maxWidth: .infinity)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.borderedProminent)
+        .buttonBorderShape(.capsule)
+        .controlSize(.large)
         .disabled(isImporting)
-        .padding(.horizontal, 16)
-        .padding(.bottom, 8)
+        .accessibilityIdentifier("certificates.import")
+        .frame(maxWidth: 520)
+        .padding(.horizontal, 20)
+        .padding(.vertical, 10)
     }
 
     /// 文档选择器按导入目标限定类型：证书 → p12/pfx/zip；描述文件 → mobileprovision/zip；全类型 → 所有
@@ -203,132 +184,112 @@ struct CertificatesView: View {
         }
     }
 
-    /// Section 标题：左侧小图标 + 文字，与卡片化布局呼应，不再光秃秃一行字
-    private func sectionHeader(icon: String, title: String, hint: String? = nil) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: icon)
-                .font(.caption)
-                .foregroundColor(.secondary)
+    private func sectionHeader(_ title: String, isEmpty: Bool) -> some View {
+        HStack {
             Text(title)
-                .font(.subheadline.weight(.semibold))
-                .foregroundColor(.secondary)
-            if let hint {
+            if !isEmpty {
                 Spacer()
-                Text(hint)
-                    .font(.caption2)
-                    .foregroundColor(.secondary.opacity(0.7))
+                Text("点按设为默认")
             }
         }
         .textCase(nil)
-        .padding(.vertical, 2)
     }
 
-    /// 空态卡片：虚线圆角框，图标 + 主标题 + 引导文字，比单行灰字完整。
-    /// 可点击直达对应类型的导入（无证书/描述文件时引导用户导入）。
     private func emptyCard(
         icon: String,
+        tint: Color,
         title: String,
         subtitle: String,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
-            VStack(spacing: 8) {
+            HStack(spacing: 12) {
                 Image(systemName: icon)
-                    .font(.system(size: 30))
-                    .foregroundColor(.secondary.opacity(0.7))
-                Text(title)
-                    .font(.subheadline.weight(.medium))
-                    .foregroundColor(.secondary)
-                Text(subtitle)
-                    .font(.caption)
-                    .foregroundColor(.secondary.opacity(0.8))
-                    .multilineTextAlignment(.center)
-                // 明确的导入引导：让用户知道这个框可以点
-                Label("点击导入", systemImage: "arrow.up.doc")
-                    .font(.caption.weight(.medium))
-                    .foregroundColor(.secondary)
-                    .padding(.top, 4)
+                    .font(.system(size: 20, weight: .medium))
+                    .foregroundStyle(tint)
+                    .frame(width: 44, height: 44)
+                    .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(title)
+                        .font(.headline)
+                    Text(subtitle)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "plus.circle.fill")
+                    .font(.title2)
+                    .foregroundStyle(Color.accentColor)
+                    .accessibilityHidden(true)
             }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 22)
-            .padding(.horizontal, 12)
-            .background(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .stroke(Color.secondary.opacity(0.18), lineWidth: 0.8)
-            )
+            .padding(.vertical, 10)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .contentShape(Rectangle())
-        .listRowInsets(EdgeInsets(top: 5, leading: 16, bottom: 5, trailing: 16))
-        .listRowSeparator(.hidden)
-        .listRowBackground(Color.clear)
-    }
-
-    /// 卡片通用容器：半透明圆角底 + 细描边，与已签应用/下载页一致
-    private func cardContainer<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-        content()
-            .padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .cardStyle()
+        .accessibilityLabel(title)
+        .accessibilityHint(subtitle)
     }
 
     private func certificateRow(_ certificate: CertificateInfo) -> some View {
-        cardContainer {
-            HStack(spacing: 12) {
-                // 图标底：有效/过期用很淡的浅色区分，低调不抢眼（证书页少进，无需强画面感）
-                Image(systemName: "key.fill")
-                    .font(.system(size: 20, weight: .regular))
-                    .foregroundColor(certificate.status == .valid ? .green.opacity(0.75) : (certificate.status == .expired ? .red.opacity(0.75) : .secondary))
-                    .frame(width: 44, height: 44)
-                    .background(
-                        RoundedRectangle(cornerRadius: 11, style: .continuous)
-                            .fill((certificate.status == .valid ? Color.green : (certificate.status == .expired ? Color.red : Color.secondary)).opacity(0.07))
-                    )
+        HStack(spacing: 12) {
+            Image(systemName: "key.fill")
+                .font(.system(size: 20, weight: .regular))
+                .foregroundColor(certificate.status == .valid ? .green.opacity(0.75) : (certificate.status == .expired ? .red.opacity(0.75) : .secondary))
+                .frame(width: 44, height: 44)
+                .background(
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .fill((certificate.status == .valid ? Color.green : (certificate.status == .expired ? Color.red : Color.secondary)).opacity(0.07))
+                )
 
-                VStack(alignment: .leading, spacing: 5) {
-                    HStack(spacing: 6) {
-                        Text(certificate.name.isEmpty ? "未命名证书" : certificate.name)
-                            .font(.headline)
-                            .foregroundColor(.primary)
-                            .lineLimit(1)
-
-                        // 「默认」徽章：低调小字，避免喧宾夺主
-                        if appState.selectedCertificate?.id == certificate.id {
-                            Text("默认")
-                                .font(.caption2.weight(.medium))
-                                .foregroundColor(.secondary)
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 2)
-                                .background(Capsule().fill(Color.primary.opacity(0.07)))
-                        }
-                    }
-
-                    if !certificate.organization.isEmpty || !certificate.commonName.isEmpty {
-                        Label(
-                            certificate.organization.isEmpty ? certificate.commonName : certificate.organization,
-                            systemImage: "building.2"
-                        )
-                        .font(.caption)
-                        .foregroundColor(.secondary)
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 6) {
+                    Text(certificate.name.isEmpty ? "未命名证书" : certificate.name)
+                        .font(.headline)
+                        .foregroundColor(.primary)
                         .lineLimit(1)
-                    }
 
-                    Label("Team ID：\(certificate.teamID.isEmpty ? "未知" : certificate.teamID)", systemImage: "number")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-
-                    HStack(spacing: 6) {
-                        Label(dateSpanText(certificate.startDate, certificate.expireDate), systemImage: "calendar")
-                            .font(.caption)
+                    if appState.selectedCertificate?.id == certificate.id {
+                        Text("默认")
+                            .fixedSize()
+                            .font(.caption.weight(.medium))
                             .foregroundColor(.secondary)
-                        Spacer()
-                        statusChip(certificate.statusDescription, isGood: certificate.status != .expired, expired: certificate.status == .expired)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(Color.primary.opacity(0.07)))
                     }
                 }
 
-                Spacer(minLength: 4)
+                if !certificate.organization.isEmpty || !certificate.commonName.isEmpty {
+                    Label(
+                        certificate.organization.isEmpty ? certificate.commonName : certificate.organization,
+                        systemImage: "building.2"
+                    )
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
+                }
+
+                Label("Team ID：\(certificate.teamID.isEmpty ? "未知" : certificate.teamID)", systemImage: "number")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+
+                HStack(spacing: 6) {
+                    Label(dateSpanText(certificate.startDate, certificate.expireDate), systemImage: "calendar")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                    Spacer()
+                    statusChip(certificate.statusDescription, isGood: certificate.status != .expired, expired: certificate.status == .expired)
+                }
             }
+
+            Spacer(minLength: 4)
         }
+        .padding(.vertical, 8)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityHint("点按设为默认")
         // 点按设为默认证书：续期换证后用户无需先删除旧证书。旧实现是纯展示卡片，
         // 自动签名却提示“请先在证书页设置默认证书”——提示指向一个不存在的操作，
         // 用户只能靠“删掉旧证书重导”绕路（正是“无法验证其完整性”的现场）。
@@ -345,62 +306,64 @@ struct CertificatesView: View {
     }
 
     private func profileRow(_ profile: ProvisioningInfo) -> some View {
-        cardContainer {
-            HStack(spacing: 12) {
-                Image(systemName: "doc.badge.gearshape")
-                    .font(.system(size: 20, weight: .regular))
-                    .foregroundColor(profile.status == .valid ? .blue.opacity(0.75) : (profile.status == .expired ? .red.opacity(0.75) : .secondary))
-                    .frame(width: 44, height: 44)
-                    .background(
-                        RoundedRectangle(cornerRadius: 11, style: .continuous)
-                            .fill((profile.status == .valid ? Color.blue : (profile.status == .expired ? Color.red : Color.secondary)).opacity(0.07))
-                    )
+        HStack(spacing: 12) {
+            Image(systemName: "doc.badge.gearshape")
+                .font(.system(size: 20, weight: .regular))
+                .foregroundColor(profile.status == .valid ? .blue.opacity(0.75) : (profile.status == .expired ? .red.opacity(0.75) : .secondary))
+                .frame(width: 44, height: 44)
+                .background(
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .fill((profile.status == .valid ? Color.blue : (profile.status == .expired ? Color.red : Color.secondary)).opacity(0.07))
+                )
 
-                VStack(alignment: .leading, spacing: 5) {
-                    HStack(spacing: 6) {
-                        Text(profile.name.isEmpty ? "未命名描述文件" : profile.name)
-                            .font(.headline)
-                            .foregroundColor(.primary)
-                            .lineLimit(1)
-
-                        // 「默认」徽章：低调小字，避免喧宾夺主
-                        if appState.selectedProfile?.uuid == profile.uuid {
-                            Text("默认")
-                                .font(.caption2.weight(.medium))
-                                .foregroundColor(.secondary)
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 2)
-                                .background(Capsule().fill(Color.primary.opacity(0.07)))
-                        }
-                    }
-
-                    Label("Bundle ID：\(profile.bundleID.isEmpty ? "未知" : profile.bundleID)", systemImage: "app.badge")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 6) {
+                    Text(profile.name.isEmpty ? "未命名描述文件" : profile.name)
+                        .font(.headline)
+                        .foregroundColor(.primary)
                         .lineLimit(1)
 
-                    if !profile.teamID.isEmpty {
-                        Label("Team ID：\(profile.teamID)", systemImage: "number")
-                            .font(.caption)
+                    if appState.selectedProfile?.uuid == profile.uuid {
+                        Text("默认")
+                            .fixedSize()
+                            .font(.caption.weight(.medium))
                             .foregroundColor(.secondary)
-                    }
-
-                    Label(deviceScopeText(profile), systemImage: "iphone")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-
-                    HStack(spacing: 6) {
-                        Label(dateSpanText(profile.createdAt, profile.expireDate), systemImage: "calendar")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                        Spacer()
-                        statusChip(profile.statusDescription, isGood: profile.status != .expired, expired: profile.status == .expired)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(Color.primary.opacity(0.07)))
                     }
                 }
 
-                Spacer(minLength: 4)
+                Label("Bundle ID：\(profile.bundleID.isEmpty ? "未知" : profile.bundleID)", systemImage: "app.badge")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
+
+                if !profile.teamID.isEmpty {
+                    Label("Team ID：\(profile.teamID)", systemImage: "number")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+
+                Label(deviceScopeText(profile), systemImage: "iphone")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+
+                HStack(spacing: 6) {
+                    Label(dateSpanText(profile.createdAt, profile.expireDate), systemImage: "calendar")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                    Spacer()
+                    statusChip(profile.statusDescription, isGood: profile.status != .expired, expired: profile.status == .expired)
+                }
             }
+
+            Spacer(minLength: 4)
         }
+        .padding(.vertical, 8)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityHint("点按设为默认")
         // 点按设为默认描述文件（仅有效项）；Team 与默认证书不一致时
         // selectDefaultProfile 会自动换到同 Team 的最新有效证书。
         .contentShape(Rectangle())
@@ -442,7 +405,7 @@ struct CertificatesView: View {
     /// 状态胶囊：有效/无效统一浅色圆角底，颜色极淡、低调
     private func statusChip(_ text: String, isGood: Bool, expired: Bool) -> some View {
         Text(text)
-            .font(.caption2.weight(.medium))
+            .font(.caption.weight(.medium))
             .foregroundColor(expired ? .red.opacity(0.75) : (isGood ? .green.opacity(0.75) : .secondary))
             .padding(.horizontal, 8)
             .padding(.vertical, 3)

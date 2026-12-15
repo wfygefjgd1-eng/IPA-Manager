@@ -14,95 +14,62 @@ struct SettingsView: View {
     /// 且自动签名安装一条龙暂停，导入后改为打开详情页手动签名
     @AppStorage("setting_manual_signing_mode") private var manualSigningMode = false
 
+    @State private var confirmClear = false
+
     var body: some View {
         NavigationStack {
             List {
                 Section {
-                    announcementCard
-                        .listRowInsets(EdgeInsets(top: 5, leading: 16, bottom: 5, trailing: 16))
-                        .listRowSeparator(.hidden)
-                        .listRowBackground(Color.clear)
-                } header: {
-                    sectionHeader(icon: "megaphone.fill", title: "功能亮点")
+                    aboutRow
+                } footer: {
+                    Text("签名在本机完成，证书和私钥保存在系统钥匙串中。")
                 }
 
                 Section {
-                    toggleRow(
-                        icon: "square.and.pencil",
-                        tint: .orange,
-                        title: "手动签名模式",
-                        subtitle: "允许修改 Bundle ID（签名时生效）；导入后改为手动签名安装",
-                        isOn: $manualSigningMode
-                    )
-                    .rowCard()
-                    toggleRow(
-                        icon: "arrow.triangle.2.circlepath",
-                        tint: manualSigningMode ? Color.secondary : Color.accentColor,
-                        title: "导入后自动签名",
-                        subtitle: manualSigningMode
-                            ? "已被「手动签名模式」暂停：导入后仅导入，请手动签名"
-                            : "导入 IPA / 下载完成后立即自动签名并安装",
-                        isOn: $autoSignAndInstall
-                    )
-                    .rowCard()
-                    toggleRow(
-                        icon: "house",
-                        tint: .blue,
-                        title: "签名后自动返回桌面",
-                        subtitle: "签名完成并安装后自动回到桌面",
-                        isOn: $autoReturnHomeAfterSigning
-                    )
-                    .rowCard()
+                    Toggle(isOn: $manualSigningMode) {
+                        rowLabel("手动签名模式", icon: "pencil", tint: .orange)
+                    }
+                    .accessibilityIdentifier("settings.manual")
+                    Toggle(isOn: $autoSignAndInstall) {
+                        rowLabel("导入后自动签名", icon: "bolt.fill", tint: .green)
+                    }
+                    .accessibilityIdentifier("settings.auto")
+                    Toggle(isOn: $autoReturnHomeAfterSigning) {
+                        rowLabel("签名后自动返回桌面", icon: "house.fill", tint: .indigo)
+                    }
+                    .accessibilityIdentifier("settings.home")
                 } header: {
-                    sectionHeader(icon: "gearshape", title: "自动流程")
+                    Text("签名与安装")
+                } footer: {
+                    Text(manualSigningMode
+                         ? "手动模式下可在应用详情修改 Bundle ID。自动签名已暂停，关闭手动模式后恢复所选设置。"
+                         : "开启自动签名后，导入或下载完成时将自动签名并发起安装。使用手动模式可修改 Bundle ID。")
                 }
 
                 Section {
-                    Button {
-                        prepareReportForSharing()
-                    } label: {
-                        actionRow(
-                            icon: "ant.circle",
-                            tint: .red,
-                            title: "收集全部错误并导出",
-                            subtitle: "导出 ZIP / 签名 / 安装等失败原因，直接发送给开发者"
-                        )
+                    Button(action: prepareReportForSharing) {
+                        rowLabel("导出诊断报告", icon: "square.and.arrow.up", tint: .blue)
                     }
-                    .rowCard()
+                    .accessibilityIdentifier("settings.export")
                     Button {
-                        clearDiagnosticCaches()
+                        confirmClear = true
                     } label: {
-                        actionRow(
-                            icon: "paintbrush",
-                            tint: .orange,
-                            title: "清除诊断缓存",
-                            subtitle: "清空投递日志、失败记录与最近日志缓冲"
-                        )
+                        rowLabel("清除诊断缓存", icon: "trash.fill", tint: .red)
                     }
-                    .rowCard()
+                    .accessibilityIdentifier("settings.clear")
+                    .confirmationDialog("清除诊断缓存？", isPresented: $confirmClear, titleVisibility: .visible) {
+                        Button("清除缓存", role: .destructive, action: clearDiagnosticCaches)
+                        Button("取消", role: .cancel) {}
+                    } message: {
+                        Text("将清空投递日志、失败记录和最近的诊断报告。应用和证书会保留。")
+                    }
                 } header: {
-                    sectionHeader(icon: "wrench.and.screwdriver", title: "诊断与反馈")
-                }
-
-                Section {
-                    Button {
-                        showAbout = true
-                    } label: {
-                        actionRow(
-                            icon: "info.circle",
-                            tint: .green,
-                            title: "关于 IPA GaN",
-                            subtitle: "版本 \(Self.currentVersion)"
-                        )
-                    }
-                    .accessibilityIdentifier("settings.about")
-                    .rowCard()
-                } header: {
-                    sectionHeader(icon: "info.circle", title: "关于")
+                    Text("诊断与反馈")
+                } footer: {
+                    Text("报告包含导入、下载、签名和安装时的错误记录。")
                 }
             }
-            .listStyle(.plain)
-            .scrollContentBackground(.hidden)
+            .listStyle(.insetGrouped)
             .navigationTitle("设置")
             .alert("IPA GaN", isPresented: $showAbout) {
                 Button("确定", role: .cancel) {}
@@ -121,152 +88,50 @@ struct SettingsView: View {
                 ShareSheet(items: [item.url])
             }
         }
-        // 毛玻璃背景：置于 NavigationView 外层，列表/空态/导航栏区域统一一个底色，
-        // 列表已用 scrollContentBackground(.hidden) 透出其上的玻璃质感
-        .background(GlassBackground().ignoresSafeArea())
     }
 
-    // MARK: - 行组件（图标 + 标题 + 副标题，统一精致风格）
+    private var aboutRow: some View {
+        Button {
+            showAbout = true
+        } label: {
+            HStack(spacing: 14) {
+                BrandMark(size: 56)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("关于 IPA GaN")
+                        .font(.headline)
+                    Text("版本 \(Self.currentVersion)")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+                    .accessibilityHidden(true)
+            }
+            .padding(.vertical, 6)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("关于 IPA GaN")
+        .accessibilityValue(Self.currentVersion)
+        .accessibilityIdentifier("settings.about")
+    }
 
-    /// Section 标题：小图标 + 文字，避免光秃秃一行字
-    private func sectionHeader(icon: String, title: String) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: icon)
-                .font(.caption)
-                .foregroundColor(.secondary)
+    private func rowLabel(_ title: String, icon: String, tint: Color) -> some View {
+        Label {
             Text(title)
-                .font(.subheadline.weight(.semibold))
-                .foregroundColor(.secondary)
+                .foregroundStyle(Color.primary)
+                .fixedSize(horizontal: false, vertical: true)
+        } icon: {
+            Image(systemName: icon)
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 30, height: 30)
+                .background(tint.gradient, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .accessibilityHidden(true)
         }
-        .textCase(nil)
-    }
-
-    /// 带开关的行：图标瓦片 + 标题 + 副标题 + 开关
-    private func toggleRow(icon: String, tint: Color, title: String, subtitle: String, isOn: Binding<Bool>) -> some View {
-        HStack(spacing: 12) {
-            iconTile(icon: icon, tint: tint)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.subheadline)
-                    .foregroundColor(.primary)
-                Text(subtitle)
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                    .lineLimit(1)
-            }
-            Spacer()
-            Toggle("", isOn: isOn)
-                .labelsHidden()
-        }
-        .padding(.vertical, 4)
-    }
-
-    /// 可点击的行：图标瓦片 + 标题 + 副标题
-    private func actionRow(icon: String, tint: Color, title: String, subtitle: String) -> some View {
-        HStack(spacing: 12) {
-            iconTile(icon: icon, tint: tint)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.subheadline)
-                    .foregroundColor(.primary)
-                Text(subtitle)
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-            }
-            Spacer()
-            Image(systemName: "chevron.right")
-                .font(.caption)
-                .foregroundColor(.secondary)
-        }
-        .padding(.vertical, 4)
-    }
-
-    /// 圆角浅色底图标瓦片
-    private func iconTile(icon: String, tint: Color) -> some View {
-        Image(systemName: icon)
-            .font(.system(size: 17, weight: .medium))
-            .foregroundColor(tint)
-            .frame(width: 36, height: 36)
-            .background(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill(tint.opacity(0.13))
-            )
-    }
-
-    /// 功能亮点公告卡：虚线边框 + 浅品牌色底，明显与下方可点的操作卡片区分，
-    /// 用户一眼知道这是"纯展示信息"而不是可点击的按钮
-    private var announcementCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 10) {
-                Image(systemName: "sparkles")
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundColor(.accentColor)
-                    .frame(width: 36, height: 36)
-                    .background(
-                        RoundedRectangle(cornerRadius: 9, style: .continuous)
-                            .fill(Color.accentColor.opacity(0.12))
-                    )
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("本地签名，数据不出设备")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundColor(.primary)
-                    Text("所有签名均在设备本地完成，不上传任何文件")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                }
-            }
-
-            Divider()
-                .overlay(Color.secondary.opacity(0.3))
-
-            HStack(spacing: 10) {
-                Image(systemName: "lock.shield.fill")
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundColor(.green)
-                    .frame(width: 36, height: 36)
-                    .background(
-                        RoundedRectangle(cornerRadius: 9, style: .continuous)
-                            .fill(Color.green.opacity(0.12))
-                    )
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("证书安全存储")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundColor(.primary)
-                    Text("证书与私钥保存在系统 Keychain")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                }
-            }
-
-            HStack(spacing: 10) {
-                Image(systemName: "arrow.triangle.2.circlepath")
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundColor(.orange)
-                    .frame(width: 36, height: 36)
-                    .background(
-                        RoundedRectangle(cornerRadius: 9, style: .continuous)
-                            .fill(Color.orange.opacity(0.12))
-                    )
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("自动流程可选")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundColor(.primary)
-                    Text("导入后自动签名、签名后自动回桌面，可在下方开关")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                }
-            }
-        }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(Color.accentColor.opacity(0.05))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(Color.accentColor.opacity(0.2), style: StrokeStyle(lineWidth: 1, dash: [6]))
-        )
+        .padding(.vertical, 3)
     }
 
     /// 当前安装包的真实版本号（读 Info.plist 的 CFBundleShortVersionString + CFBundleVersion，
@@ -320,19 +185,4 @@ struct SettingsView: View {
 private struct ShareItem: Identifiable {
     let id = UUID()
     let url: URL
-}
-
-/// 设置页行卡片容器：与其他页面统一——半透明圆角底 + 细描边 + 行间留白，
-/// 透出 GlassBackground 毛玻璃质感，不再是一格格系统默认圆角分组
-private extension View {
-    func rowCard() -> some View {
-        self
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .cardStyle()
-            .listRowInsets(EdgeInsets(top: 5, leading: 16, bottom: 5, trailing: 16))
-            .listRowSeparator(.hidden)
-            .listRowBackground(Color.clear)
-    }
 }

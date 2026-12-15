@@ -3,6 +3,8 @@ import SwiftUI
 struct AppDetailView: View {
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var appState: AppState
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.verticalSizeClass) private var heightClass
     let app: AppInfo
 
     @State private var showShareSheet = false
@@ -97,38 +99,29 @@ struct AppDetailView: View {
         return app
     }
 
+    private var scrollActions: Bool {
+        typeSize.isAccessibilitySize || heightClass == .compact
+    }
+
     var body: some View {
-        VStack(spacing: 0) {
-            // 自定义导航栏：替代 NavigationView（sheet 内嵌 NavigationView 在 iOS16+ 已不推荐），
-            // 保留“关闭”按钮与签名锁定逻辑，样式与原 navigationBar 一致
-            HStack {
-                Text("应用详情")
-                    .font(.headline)
-                Spacer()
-                Button("关闭") {
-                    dismiss()
-                }
-                .disabled(closeLocked)
-            }
-            .padding(.horizontal)
-            .padding(.vertical, 12)
-            .background(Color(.systemBackground).opacity(0.0001))
-
-            Divider()
-
-            headerSection
-                .padding()
-
-            Divider()
-
+        NavigationStack {
             infoList
-
-            if isSigning {
-                signingProgressView
-            }
-
-            actionButtons
-                .padding()
+                .navigationTitle("应用详情")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("关闭") { dismiss() }
+                            .disabled(closeLocked)
+                    }
+                }
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    if !scrollActions {
+                        actions
+                            .padding(.horizontal, 20)
+                            .padding(.vertical, 12)
+                            .background(.regularMaterial)
+                    }
+                }
         }
         .sheet(isPresented: $showSignOptions) {
             SignOptionsView(app: app) { cert, profile, installAfter in
@@ -188,8 +181,6 @@ struct AppDetailView: View {
         }
         // 签名进行中禁止下滑手势关闭详情页
         .interactiveDismissDisabled(isSigning)
-        // 毛玻璃背景：infoList 已透明化，详情页同样铺渐变 + 半透明材质
-        .background(GlassBackground().ignoresSafeArea())
         // 源文件存在性：出现时与签名产物变化时各检查一次（不在 body 内 stat 磁盘）
         .onAppear {
             refreshSourceFileExists()
@@ -211,11 +202,12 @@ struct AppDetailView: View {
     private var headerSection: some View {
         VStack(spacing: 12) {
             AppIconView(iconPath: liveApp.iconPath, size: 80)
-                .frame(width: 80, height: 80)
+                .accessibilityHidden(true)
 
             Text(liveApp.name.isEmpty ? "未命名" : liveApp.name)
                 .font(.title2)
                 .fontWeight(.semibold)
+                .multilineTextAlignment(.center)
 
             if liveApp.isSigned {
                 Label("已签名", systemImage: "checkmark.seal.fill")
@@ -229,17 +221,40 @@ struct AppDetailView: View {
         }
     }
 
+    private var actions: some View {
+        VStack(spacing: 8) {
+            if isSigning {
+                signingProgressView
+            }
+            actionButtons
+        }
+        .frame(maxWidth: 520)
+        .frame(maxWidth: .infinity)
+    }
+
     private var infoList: some View {
         List {
-            bundleIDRow
-            infoRow("版本", liveApp.version.isEmpty ? "未知" : liveApp.version)
-            infoRow("构建号", liveApp.build.isEmpty ? "未知" : liveApp.build)
-            infoRow("文件大小", liveApp.sizeDescription)
-            infoRow("最低系统", liveApp.minimumOSVersion ?? "未知")
+            Section {
+                headerSection
+                    .frame(maxWidth: .infinity)
+                    .listRowBackground(Color.clear)
+            }
+            Section {
+                bundleIDRow
+                infoRow("版本", liveApp.version.isEmpty ? "未知" : liveApp.version)
+                infoRow("构建号", liveApp.build.isEmpty ? "未知" : liveApp.build)
+                infoRow("文件大小", liveApp.sizeDescription)
+                infoRow("最低系统", liveApp.minimumOSVersion ?? "未知")
+            }
+            if scrollActions {
+                Section {
+                    actions
+                        .listRowBackground(Color.clear)
+                        .listRowInsets(EdgeInsets())
+                }
+            }
         }
         .listStyle(.insetGrouped)
-        // 毛玻璃背景：隐藏 List 默认不透明底色，透出详情页的 GlassBackground
-        .scrollContentBackground(.hidden)
     }
 
     /// Bundle ID 行：手动签名模式下可点击进入编辑（铅笔图标示意），
@@ -256,7 +271,7 @@ struct AppDetailView: View {
                     Spacer()
                     Text(liveApp.bundleID.isEmpty ? "未知" : liveApp.bundleID)
                         .multilineTextAlignment(.trailing)
-                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
                     Image(systemName: "pencil")
                         .font(.caption)
                         .foregroundColor(.accentColor)
@@ -268,12 +283,8 @@ struct AppDetailView: View {
     }
 
     private func infoRow(_ title: String, _ value: String) -> some View {
-        HStack {
-            Text(title)
-                .foregroundColor(.secondary)
-            Spacer()
-            Text(value)
-        }
+        LabeledContent(title, value: value)
+            .textSelection(.enabled)
     }
 
     private var signingProgressView: some View {
@@ -337,43 +348,52 @@ struct AppDetailView: View {
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .buttonBorderShape(.capsule)
+                .accessibilityIdentifier("detail.sign")
                 .disabled(isSigning
                           || appState.certificates.isEmpty
                           || appState.profiles.isEmpty
                           || sourceFileMissing)
 
-                if liveApp.isSigned {
+                let layout = typeSize >= .xxLarge
+                    ? AnyLayout(VStackLayout(spacing: 10))
+                    : AnyLayout(HStackLayout(spacing: 10))
+                layout {
+                    if liveApp.isSigned {
+                        Button {
+                            showInstallCertificatePicker = true
+                        } label: {
+                            Label("安装", systemImage: "arrow.down.circle.fill")
+                                .frame(maxWidth: .infinity, minHeight: 32)
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(isSigning)
+                    }
+
                     Button {
-                        showInstallCertificatePicker = true
+                        showShareSheet = true
                     } label: {
-                        Label("安装", systemImage: "arrow.down.circle.fill")
-                            .frame(maxWidth: .infinity)
+                        Label("分享", systemImage: "square.and.arrow.up")
+                            .frame(maxWidth: .infinity, minHeight: 32)
                     }
                     .buttonStyle(.bordered)
+                    // 源文件缺失时分享面板拿到的是不存在的 URL：各 activity 静默失败
+                    // 或产出空内容，与签名按钮禁用所暗示的"文件不可用"状态保持一致
+                    .disabled(isSigning || sourceFileMissing)
+
+                    Button(role: .destructive) {
+                        // 删除是永久性磁盘操作，加二次确认，与全部清除一致的交互风格
+                        showDeleteConfirm = true
+                    } label: {
+                        Label("删除", systemImage: "trash")
+                            .frame(maxWidth: .infinity, minHeight: 32)
+                    }
+                    .buttonStyle(.bordered)
+                    .foregroundColor(.red)
                     .disabled(isSigning)
                 }
-
-                Button {
-                    showShareSheet = true
-                } label: {
-                    Label("分享", systemImage: "square.and.arrow.up")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.bordered)
-                // 源文件缺失时分享面板拿到的是不存在的 URL：各 activity 静默失败
-                // 或产出空内容，与签名按钮禁用所暗示的"文件不可用"状态保持一致
-                .disabled(isSigning || sourceFileMissing)
-
-                Button(role: .destructive) {
-                    // 删除是永久性磁盘操作，加二次确认，与全部清除一致的交互风格
-                    showDeleteConfirm = true
-                } label: {
-                    Label("删除", systemImage: "trash")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.bordered)
-                .foregroundColor(.red)
-                .disabled(isSigning)
+                .buttonBorderShape(.capsule)
             }
         }
     }

@@ -17,7 +17,13 @@ struct AppsView: View {
                     ProgressView("正在扫描已签应用...")
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if appState.installedApps.isEmpty {
-                    emptyView
+                    LibraryEmptyState(
+                        symbol: "checkmark.seal.fill",
+                        title: "暂无已签名应用",
+                        message: "在首页导入并签名后，应用会显示在这里。",
+                        buttonTitle: "前往首页"
+                    ) { appState.selectedTab = 0 }
+                    .scrollableWhenNeeded()
                 } else {
                     List {
                         ForEach(appState.installedApps) { app in
@@ -35,34 +41,34 @@ struct AppsView: View {
                                             .font(.title3)
                                             .foregroundColor(selectedIDs.contains(app.id) ? .accentColor : .secondary)
                                     }
-                                    appRow(app)
+                                    LibraryAppRow(
+                                        app: app,
+                                        detail: "\(app.version) · \(app.sizeDescription)",
+                                        showsDisclosure: !isSelecting
+                                    )
                                 }
-                                .padding(12)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .cardStyle()
+                                .contentShape(Rectangle())
                             }
-                            // 卡片之间的间隔：行上下各留 5pt，行与行即 10pt 空隙
+                            .buttonStyle(.plain)
+                            .accessibilityAddTraits(selectedIDs.contains(app.id) ? .isSelected : [])
                             .deleteDisabled(isSelecting)
-                            .listRowInsets(EdgeInsets(top: 5, leading: 16, bottom: 5, trailing: 16))
-                            .listRowSeparator(.hidden)
-                            .listRowBackground(Color.clear)
                         }
                         .onDelete(perform: deleteApps)
                     }
-                    .listStyle(.plain)
+                    .listStyle(.insetGrouped)
                     // 刷新会经 makeInstalledAppInfo 重建全部 AppInfo（每个条目都拿到
                     // 新 UUID）：及时剪掉已失效的 id，否则勾选计数虚报、"删除选中"
                     // 匹配不到任何条目静默失效、全选/反选判定错乱
                     .onChange(of: appState.installedApps) { apps in
                         selectedIDs.formIntersection(Set(apps.map(\.id)))
                     }
-                    .scrollContentBackground(.hidden)
                     .safeAreaInset(edge: .bottom, spacing: 0) {
-                        // 底部悬浮操作条：位于 Tab 栏上方，拇指可及；半透明材质不突兀
                         floatingActionBar
                     }
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color(.systemGroupedBackground))
             .navigationTitle("已签应用")
             .sheet(item: $selectedApp) { app in
                 AppDetailView(app: app)
@@ -76,96 +82,20 @@ struct AppsView: View {
                 Text("将删除全部 \(appState.installedApps.count) 个已签应用及对应文件，此操作不可撤销。")
             }
         }
-        // 毛玻璃背景：置于 NavigationView 外层，列表/空态/导航栏区域统一一个底色，
-        // 列表已用 scrollContentBackground(.hidden) 透出其上的玻璃质感
-        .background(GlassBackground().ignoresSafeArea())
     }
 
-    /// 底部悬浮操作条：非选择模式展示「全部清除 / 选择」；
-    /// 选择模式展示「取消 / 全选（取消全选）/ 删除选中 (N)」。
     private var floatingActionBar: some View {
-        FloatingActionBar {
-            if isSelecting {
-                Button("取消") {
-                    exitSelection()
-                }
-                .font(.subheadline)
-                .foregroundColor(.secondary)
-
-                Button(allSelected ? "取消全选" : "全选") {
-                    toggleSelectAll()
-                }
-                .font(.subheadline.weight(.semibold))
-                .foregroundColor(.accentColor)
-
-                Button("反选") {
-                    invertSelection()
-                }
-                .font(.subheadline)
-                .foregroundColor(.accentColor)
-
-                Spacer()
-
-                Button(role: .destructive) {
-                    deleteSelectedApps()
-                } label: {
-                    Label("删除选中 (\(selectedCount))", systemImage: "trash")
-                        .font(.subheadline.weight(.semibold))
-                }
-                .disabled(selectedCount == 0)
-            } else {
-                Button(role: .destructive) {
-                    showClearAllAlert = true
-                } label: {
-                    Label("全部清除", systemImage: "trash")
-                        .font(.subheadline)
-                }
-                .disabled(appState.installedApps.isEmpty)
-
-                Spacer()
-
-                Button {
-                    enterSelection()
-                } label: {
-                    Label("选择", systemImage: "checkmark.circle")
-                        .font(.subheadline.weight(.semibold))
-                }
-            }
-        }
-    }
-
-    private var emptyView: some View {
-        VStack(spacing: 12) {
-            Image(systemName: "apps.iphone")
-                .font(.system(size: 48))
-                .foregroundColor(.secondary)
-            Text("暂无已签名应用")
-                .font(.headline)
-            Text("签名完成后，应用会出现在这里")
-                .font(.subheadline)
-                .foregroundColor(.secondary)
-        }
-    }
-
-    private func appRow(_ app: AppInfo) -> some View {
-        HStack(spacing: 12) {
-            AppIconView(iconPath: app.iconPath, size: 48)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(app.name.isEmpty ? "未命名" : app.name)
-                    .font(.headline)
-                Text(app.bundleID.isEmpty ? "未知 Bundle ID" : app.bundleID)
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                Text("\(app.version) · \(app.sizeDescription)")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-            }
-            Spacer()
-            Image(systemName: "chevron.right")
-                .font(.caption)
-                .foregroundColor(.secondary)
-        }
-        // 卡片背景已由行容器统一绘制（HStack 外层），这里不再加自身 padding
+        FloatingActionBar(
+            isSelecting: isSelecting,
+            selectedCount: selectedCount,
+            allSelected: allSelected,
+            select: enterSelection,
+            cancel: exitSelection,
+            toggleAll: toggleSelectAll,
+            invert: invertSelection,
+            delete: deleteSelectedApps,
+            confirmClear: { showClearAllAlert = true }
+        )
     }
 
     /// 滑动删除：移除指定索引的已签应用（批量删除只触发一次全量重扫）

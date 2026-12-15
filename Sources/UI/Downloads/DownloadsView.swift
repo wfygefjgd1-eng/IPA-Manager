@@ -21,17 +21,20 @@ struct DownloadsView: View {
         NavigationStack {
             Group {
                 if tasks.isEmpty {
-                    emptyView
+                    LibraryEmptyState(
+                        symbol: "arrow.down.circle.fill",
+                        title: "下载任务为空",
+                        message: "在浏览器中打开 IPA 或 ZIP 链接，即可在这里查看下载进度。",
+                        buttonTitle: "打开浏览器",
+                        action: openBrowser
+                    )
+                    .scrollableWhenNeeded()
                 } else {
                     List {
                         Section {
                             ForEach(tasks) { item in
                                 DownloadRow(item: item, content: downloadRow)
                                     .deleteDisabled(isSelecting)
-                                    .listRowInsets(EdgeInsets(top: 5, leading: 16, bottom: 5, trailing: 16))
-                                    .listRowSeparator(.hidden)
-                                    .listSectionSeparator(.hidden)
-                                    .listRowBackground(Color.clear)
                             }
                             .onDelete(perform: deleteTasks)
                         } header: {
@@ -45,34 +48,25 @@ struct DownloadsView: View {
                             .textCase(nil)
                         }
                     }
-                    .listStyle(.plain)
-                    .scrollContentBackground(.hidden)
+                    .listStyle(.insetGrouped)
                     .safeAreaInset(edge: .bottom, spacing: 0) {
-                        // 底部悬浮操作条：位于 Tab 栏上方，拇指可及；半透明材质不突兀
                         floatingActionBar
                     }
                 }
             }
-            .navigationTitle("")
-            .navigationBarTitleDisplayMode(.inline)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color(.systemGroupedBackground))
+            .navigationTitle("下载")
             .toolbar {
-                // 书签与 Safari 保留在工具栏（浏览入口，与选择/清除无关）；
-                // “全部清除/选择/删除选中/取消”已移至底部悬浮条
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    HStack(spacing: 16) {
-                        Button {
-                            showBookmarks = true
-                        } label: {
-                            Image(systemName: "bookmark.fill")
-                        }
-                        Button {
-                            // 直接打开浏览器：清除上次书签跳转遗留的初始 URL
-                            initialBrowserURL = nil
-                            showBrowser = true
-                        } label: {
-                            Image(systemName: "safari")
-                        }
+                ToolbarItemGroup(placement: .navigationBarTrailing) {
+                    Button { showBookmarks = true } label: {
+                        Label("书签", systemImage: "bookmark")
                     }
+                    .accessibilityIdentifier("downloads.bookmarks")
+                    Button(action: openBrowser) {
+                        Label("浏览器", systemImage: "safari")
+                    }
+                    .accessibilityIdentifier("downloads.browser")
                 }
             }
             .sheet(isPresented: $showBrowser) {
@@ -117,81 +111,27 @@ struct DownloadsView: View {
                 if !selectedIDs.isEmpty { selectedIDs.formIntersection(items.map(\.id)) }
             }
         }
-        // 毛玻璃背景：置于 NavigationView 外层，列表/空态/导航栏区域统一一个底色，
-        // 列表已用 scrollContentBackground(.hidden) 透出其上的玻璃质感
-        .background(GlassBackground().ignoresSafeArea())
     }
 
-    /// 底部悬浮操作条：非选择模式展示「全部清除 / 选择」；
-    /// 选择模式展示「取消 / 全选（取消全选）/ 删除选中 (N)」。
     private var floatingActionBar: some View {
-        FloatingActionBar {
-            if isSelecting {
-                Button("取消") {
-                    exitSelection()
-                }
-                .font(.subheadline)
-                .foregroundColor(.secondary)
-
-                Button(allSelected ? "取消全选" : "全选") {
-                    toggleSelectAll()
-                }
-                .font(.subheadline.weight(.semibold))
-                .foregroundColor(.accentColor)
-
-                Button("反选") {
-                    invertSelection()
-                }
-                .font(.subheadline)
-                .foregroundColor(.accentColor)
-
-                Spacer()
-
-                Button(role: .destructive) {
-                    deleteSelectedTasks()
-                } label: {
-                    Label("删除选中 (\(selectedIDs.count))", systemImage: "trash")
-                        .font(.subheadline.weight(.semibold))
-                }
-                .disabled(selectedIDs.isEmpty)
-            } else {
-                Button(role: .destructive) {
-                    showClearAllAlert = true
-                } label: {
-                    Label("全部清除", systemImage: "trash")
-                        .font(.subheadline)
-                }
-                .disabled(tasks.isEmpty)
-
-                Spacer()
-
-                Button {
-                    enterSelection()
-                } label: {
-                    Label("选择", systemImage: "checkmark.circle")
-                        .font(.subheadline.weight(.semibold))
-                }
-            }
-        }
+        FloatingActionBar(
+            isSelecting: isSelecting,
+            selectedCount: selectedIDs.count,
+            allSelected: allSelected,
+            select: enterSelection,
+            cancel: exitSelection,
+            toggleAll: toggleSelectAll,
+            invert: invertSelection,
+            delete: deleteSelectedTasks,
+            confirmClear: { showClearAllAlert = true }
+        )
     }
 
-    private var emptyView: some View {
-        VStack(spacing: 12) {
-            Image(systemName: "arrow.down.circle")
-                .font(.system(size: 48))
-                .foregroundColor(.secondary)
-            Text("下载任务 0 个")
-                .font(.headline)
-            Text("点击右上角 Safari 图标，在浏览器中下载 IPA 或 ZIP")
-                .font(.subheadline)
-                .foregroundColor(.secondary)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal)
-        }
+    private func openBrowser() {
+        initialBrowserURL = nil
+        showBrowser = true
     }
 
-    /// 下载任务卡片：紧凑单行图标 + 文件名（中间截断）+ 状态胶囊 / 暂停按钮 + 细分进度条。
-    /// 仅做视觉呈现；点击、contextMenu（重试/删除）、暂停恢复等业务行为保持原样。
     private func downloadRow(_ task: DownloadTask) -> some View {
         HStack(alignment: .center, spacing: 12) {
             // 多选模式：行首勾选圈（点击切换选中，由 onTapGesture 统一处理）
@@ -200,26 +140,24 @@ struct DownloadsView: View {
                     .font(.title3)
                     .foregroundColor(selectedIDs.contains(task.id) ? .accentColor : .secondary)
             }
-            // 文件类型图标 + 按状态的浅色圆角底
-            ZStack(alignment: .bottomTrailing) {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(tileBackground(for: task.status))
-                Image(systemName: fileIconName(for: task))
-                    .font(.system(size: 17, weight: .medium))
-                    .foregroundColor(tileForeground(for: task.status))
-                if task.status == .completed {
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.system(size: 12))
-                        .foregroundColor(.green)
-                        .padding(2)
-                        .background(Circle().fill(Color(.systemBackground)))
+            Image(systemName: fileIconName(for: task))
+                .font(.title3.weight(.medium))
+                .foregroundColor(tileForeground(for: task.status))
+                .frame(width: 42, height: 42)
+                .background(tileBackground(for: task.status), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                .overlay(alignment: .bottomTrailing) {
+                    if task.status == .completed {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.caption)
+                            .foregroundColor(.green)
+                            .background(Color(.secondarySystemGroupedBackground), in: Circle())
+                    }
                 }
-            }
-            .frame(width: 42, height: 42)
+                .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 4) {
                 Text(task.fileName.isEmpty ? "未知文件" : task.fileName)
-                    .font(.subheadline.weight(.medium))
+                    .font(.body.weight(.medium))
                     .lineLimit(1)
                     .truncationMode(.middle)
 
@@ -228,30 +166,30 @@ struct DownloadsView: View {
                         progressCapsule(value: task.progress, tint: statusColor(task.status))
                         HStack(spacing: 6) {
                             Text(sizeSummary(for: task))
-                                .font(.caption2)
+                                .font(.caption)
                                 .foregroundColor(.secondary)
                                 .lineLimit(1)
                                 .truncationMode(.middle)
                             Spacer()
                             Text(String(format: "%.0f%%", task.progress * 100))
-                                .font(.caption2.monospacedDigit())
+                                .font(.caption.monospacedDigit())
                                 .foregroundColor(.secondary)
                         }
                     }
                 } else if task.status == .completed {
                     Text("点击进入签名")
-                        .font(.caption2)
+                        .font(.caption)
                         .foregroundColor(.secondary)
                 } else if task.status == .failed {
                     if let error = task.error, !error.isEmpty {
                         Text(error)
-                            .font(.caption2)
+                            .font(.caption)
                             .foregroundColor(.red)
                             .lineLimit(1)
                             .truncationMode(.middle)
                     } else {
                         Text("下载失败")
-                            .font(.caption2)
+                            .font(.caption)
                             .foregroundColor(.red)
                     }
                 }
@@ -268,16 +206,18 @@ struct DownloadsView: View {
                         .foregroundColor(.accentColor)
                         .frame(width: 30, height: 30)
                         .background(Circle().fill(Color.accentColor.opacity(0.12)))
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.borderless)
-                .disabled(task.status != .downloading && task.status != .paused)
+                .accessibilityLabel(task.status == .paused ? "继续下载" : "暂停下载")
+                .disabled(isSelecting)
+                .allowsHitTesting(!isSelecting)
             } else {
                 statusChip(text: task.statusDescription, color: statusColor(task.status))
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .cardStyle()
+        .padding(.vertical, 6)
         .contentShape(Rectangle())
         .onTapGesture {
             if isSelecting {
@@ -342,7 +282,7 @@ struct DownloadsView: View {
     /// 紧凑的状态胶囊：浅色底 + 同色系小字。
     private func statusChip(text: String, color: Color) -> some View {
         Text(text)
-            .font(.caption2.weight(.semibold))
+            .font(.caption.weight(.semibold))
             .foregroundColor(color)
             .padding(.horizontal, 8)
             .padding(.vertical, 3)

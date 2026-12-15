@@ -1,28 +1,43 @@
 import XCTest
 
 final class AppNavigationTests: XCTestCase {
-    func testHomeTabsAndAbout() {
+    private func launchApp() -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
+        app.launchArguments += ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
         app.launch()
         XCTAssertTrue(app.navigationBars["IPA GaN"].waitForExistence(timeout: 20), "Home title")
+        return app
+    }
+
+    private func capture(_ screen: String) {
+        let shot = XCTAttachment(data: XCUIScreen.main.screenshot().pngRepresentation, uniformTypeIdentifier: "public.png")
+        shot.name = "IPAGaN-" + screen
+        shot.lifetime = .keepAlways
+        add(shot)
+    }
+
+    func testHomeTabsAndAbout() {
+        let app = launchApp()
         let tabBar = app.tabBars.firstMatch
-        for (tab, title) in [("已签应用", "已签应用"), ("下载", ""), ("证书", "证书管理"), ("设置", "设置")] {
+        XCTAssertTrue(app.buttons["home.import"].isHittable)
+        capture("Home")
+        for (tab, title, name) in [("已签应用", "已签应用", "Library"), ("下载", "下载", "Downloads"),
+                                   ("证书", "证书管理", "Certificates"), ("设置", "设置", "Settings")] {
             let button = tabBar.buttons[tab]
             XCTAssertTrue(button.waitForExistence(timeout: 5), "Missing tab \(tab)")
             button.tap()
-            if title.isEmpty {
+            XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 5), "Missing title \(title)")
+            if tab == "下载" {
                 XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "下载任务"))
                     .firstMatch.waitForExistence(timeout: 5), "Downloads view")
-            } else {
-                XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 5), "Missing title \(title)")
+                XCTAssertTrue(app.buttons["downloads.browser"].isHittable)
+            } else if tab == "证书" {
+                XCTAssertTrue(app.buttons["certificates.import"].isHittable)
             }
+            capture(name)
         }
         let about = app.buttons["settings.about"]
-        for _ in 0..<3 {
-            if about.exists && about.isHittable { break }
-            app.swipeUp()
-        }
         XCTAssertTrue(about.isHittable, "About button")
         XCTAssertTrue(about.label.contains("关于 IPA GaN"), "Unexpected about label \(about.label)")
         about.tap()
@@ -31,5 +46,42 @@ final class AppNavigationTests: XCTestCase {
         alert.buttons["确定"].tap()
         tabBar.buttons["首页"].tap()
         XCTAssertTrue(app.navigationBars["IPA GaN"].waitForExistence(timeout: 5))
+    }
+
+    func testShortcutsBookmarksAndSigningPreferences() throws {
+        let app = launchApp()
+        let tabBar = app.tabBars.firstMatch
+        for (shortcut, title) in [("home.signed", "已签应用"), ("home.certificates", "证书管理")] {
+            let button = app.buttons[shortcut]
+            XCTAssertTrue(button.isHittable)
+            button.tap()
+            XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 5))
+            tabBar.buttons["首页"].tap()
+        }
+
+        tabBar.buttons["下载"].tap()
+        app.buttons["downloads.bookmarks"].tap()
+        let bookmarks = app.navigationBars["书签"]
+        XCTAssertTrue(bookmarks.waitForExistence(timeout: 5))
+        bookmarks.buttons["关闭"].tap()
+        XCTAssertTrue(app.buttons["downloads.browser"].waitForExistence(timeout: 5))
+
+        tabBar.buttons["设置"].tap()
+        let manual = app.switches["settings.manual"].firstMatch
+        let automatic = app.switches["settings.auto"].firstMatch
+        XCTAssertTrue(manual.waitForExistence(timeout: 5))
+        let before = try XCTUnwrap(manual.value as? String)
+        let automaticBefore = try XCTUnwrap(automatic.value as? String)
+        manual.coordinate(withNormalizedOffset: CGVector(dx: 0.91, dy: 0.5)).tap()
+        XCTAssertNotEqual(manual.value as? String, before)
+        XCTAssertEqual(automatic.value as? String, automaticBefore)
+        manual.coordinate(withNormalizedOffset: CGVector(dx: 0.91, dy: 0.5)).tap()
+        XCTAssertEqual(manual.value as? String, before)
+        XCTAssertEqual(automatic.value as? String, automaticBefore)
+        XCTAssertTrue(app.switches["settings.home"].firstMatch.exists)
+        app.buttons["settings.clear"].tap()
+        XCTAssertTrue(app.buttons["清除缓存"].waitForExistence(timeout: 5))
+        app.buttons["取消"].tap()
+        XCTAssertTrue(app.buttons["settings.export"].isHittable)
     }
 }

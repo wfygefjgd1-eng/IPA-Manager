@@ -1,28 +1,68 @@
 import SwiftUI
 
-/// 底部悬浮操作条容器：半透明材质胶囊 + 轻阴影，悬浮在内容底部（Tab 栏上方）。
-/// 供“已签应用 / 下载应用”两个页面共用，保证操作按钮风格一致：
-/// 不突兀（材质透出背景），又让用户明确知道这里有可操作按钮（阴影边缘）。
-struct FloatingActionBar<Content: View>: View {
-    private let content: Content
-
-    init(@ViewBuilder content: () -> Content) {
-        self.content = content()
-    }
+/// 两个文件列表共用相同的选择操作。删除的内容和确认流程仍由对应页面管理。
+struct FloatingActionBar: View {
+    let isSelecting: Bool
+    let selectedCount: Int
+    let allSelected: Bool
+    let select: () -> Void
+    let cancel: () -> Void
+    let toggleAll: () -> Void
+    let invert: () -> Void
+    let delete: () -> Void
+    let confirmClear: () -> Void
 
     var body: some View {
         HStack(spacing: 12) {
-            content
+            if isSelecting {
+                Button(action: cancel) {
+                    Text("取消").frame(minWidth: 44, minHeight: 44)
+                }
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 12) {
+                        Button(action: toggleAll) {
+                            Text(allSelected ? "取消全选" : "全选").frame(minWidth: 44, minHeight: 44)
+                        }
+                        Button(action: invert) {
+                            Text("反选").frame(minWidth: 44, minHeight: 44)
+                        }
+                    }
+                    .fixedSize()
+                    Menu {
+                        Button(allSelected ? "取消全选" : "全选", action: toggleAll)
+                        Button("反选", action: invert)
+                    } label: {
+                        Label("选择范围", systemImage: "checklist")
+                            .labelStyle(.iconOnly)
+                            .frame(minWidth: 44, minHeight: 44)
+                    }
+                }
+                Spacer(minLength: 0)
+                Button(role: .destructive, action: delete) {
+                    Label("删除 (\(selectedCount))", systemImage: "trash")
+                        .monospacedDigit()
+                        .frame(minHeight: 44)
+                }
+                .disabled(selectedCount == 0)
+                .layoutPriority(1)
+            } else {
+                Button(role: .destructive, action: confirmClear) {
+                    Label("全部清除", systemImage: "trash").frame(minHeight: 44)
+                }
+                Spacer(minLength: 0)
+                Button(action: select) {
+                    Label("选择", systemImage: "checkmark.circle")
+                        .fontWeight(.semibold)
+                        .frame(minHeight: 44)
+                }
+            }
         }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 10)
-        .frame(maxWidth: .infinity)
-        .background {
-            Capsule()
-                .fill(.ultraThinMaterial)
-                .shadow(color: .black.opacity(0.12), radius: 10, x: 0, y: 4)
-        }
+        .font(.body)
+        .buttonStyle(.borderless)
         .padding(.horizontal, 16)
-        .padding(.bottom, 8)
+        .frame(minHeight: 52)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .padding(.horizontal, 16)
+        .padding(.vertical, 6)
     }
 }

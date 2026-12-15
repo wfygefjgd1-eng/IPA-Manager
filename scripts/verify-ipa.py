@@ -4,6 +4,7 @@
 import os
 import plistlib
 import re
+import struct
 import sys
 import zipfile
 from pathlib import Path
@@ -14,6 +15,16 @@ def require(condition, message):
         raise SystemExit(f"::error::{message}")
 
 
+def check_png(data, side, require_rgb=False):
+    # Xcode may place an iOS CgBI chunk before IHDR in device icons.
+    header = data.find(b"IHDR", 8, 48)
+    require(data.startswith(b"\x89PNG\r\n\x1a\n") and header >= 12, "Invalid PNG icon")
+    width, height, depth, color = struct.unpack_from(">IIBB", data, header + 4)
+    require(width == height == side, f"Expected {side}px icon, found {width}x{height}")
+    if require_rgb:
+        require(depth == 8 and color == 2, "Source icon must be an opaque 8-bit RGB PNG")
+
+
 def verify(path):
     project = Path("project.yml").read_text()
     version = re.search(r'MARKETING_VERSION: "([^"]+)"', project)[1]
@@ -22,6 +33,8 @@ def verify(path):
         require(os.environ["GITHUB_REF_NAME"] == f"v{version}", "Tag and IPA version differ")
     require(version.endswith(f".{build}"), "Build and marketing versions differ")
 
+    catalog = Path("Sources/Assets.xcassets")
+    check_png((catalog / "AppIcon.appiconset/AppIcon.png").read_bytes(), 1024, require_rgb=True)
     app = "Payload/IPA GaN.app/"
     bundle = "com.ipamanager.app"
     with zipfile.ZipFile(path) as archive:
@@ -48,6 +61,7 @@ def verify(path):
         info = check_info(app, "IPA GaN", "IPA GaN", bundle)
         require(info["CFBundleIcons"]["CFBundlePrimaryIcon"]["CFBundleIconName"] == "AppIcon" and
                 app + "Assets.car" in names, "App icon missing")
+        check_png(archive.read(app + "AppIcon60x60@2x.png"), 120)
         require("audio" in info["UIBackgroundModes"], "Background install mode missing")
         require(info["UIFileSharingEnabled"] and not info["LSSupportsOpeningDocumentsInPlace"] and
                 not info["UISupportsDocumentBrowser"], "Document handoff changed")

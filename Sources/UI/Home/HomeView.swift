@@ -4,6 +4,7 @@ import Foundation
 
 struct HomeView: View {
     @EnvironmentObject private var appState: AppState
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var showFileImporter = false
     @State private var showAlert = false
     @State private var alertMessage = ""
@@ -29,12 +30,18 @@ struct HomeView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 16) {
+                VStack(alignment: .leading, spacing: 12) {
                     importBar
+                    shortcuts
                     appsSection
+                        .padding(.top, 12)
                 }
-                .padding()
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+                .frame(maxWidth: 760)
+                .frame(maxWidth: .infinity)
             }
+            .background(Color(.systemGroupedBackground))
             .navigationTitle("IPA GaN")
             .sheet(isPresented: $showFileImporter) {
                 DocumentPicker(
@@ -162,117 +169,123 @@ struct HomeView: View {
                 }
             }
         }
-        // 全局毛玻璃背景层：渐变 + 半透明材质，ScrollView 内容透出其上的玻璃质感。
-        // 深浅色模式自适应；配合 ScrollView 默认透明背景，滚动时内容在玻璃上掠过。
-        .background(GlassBackground().ignoresSafeArea())
-        // 导入进度浮层已上移到 ContentView 的统一 overlay：toast 与进度卡同处
-        // 一个容器垂直排布。旧实现两者分挂不同容器还注释"zIndex 修复"——
-        // zIndex 只在同级兄弟间排序，跨容器必然叠压（黑色胶囊直接叠在一起）。
-        .animation(.easeInOut(duration: 0.25), value: appState.importProgress)
     }
 
-    private var appsSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("未签名应用")
-                .font(.headline)
-
-            if appState.importedApps.isEmpty && appState.installedApps.isEmpty {
-                Text("还没有导入任何应用，点「导入文件」导入 IPA / ZIP")
-                    .font(.subheadline)
-                    .foregroundColor(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            } else {
-                let unsigned = appState.importedApps.filter { !$0.isSigned }
-                if !unsigned.isEmpty {
-                    Text("待签名 (\(unsigned.count))")
-                        .font(.subheadline)
-                        .foregroundColor(.orange)
-                    ForEach(unsigned) { app in
-                        appRow(app)
-                    }
-                }
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func appRow(_ app: AppInfo) -> some View {
-        Button {
-            selectedApp = app
-        } label: {
-            HStack(spacing: 12) {
-                AppIconView(iconPath: app.iconPath, size: 40)
-                    .frame(width: 40, height: 40)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(app.name.isEmpty ? "未命名" : app.name)
-                        .font(.subheadline)
-                        .foregroundColor(.primary)
-                    Text(app.bundleID.isEmpty ? "未知 Bundle ID" : app.bundleID)
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                        .lineLimit(1)
-                    HStack(spacing: 6) {
-                        Text(versionText(for: app))
-                            .font(.caption2)
-                            .foregroundColor(.secondary)
-                        Text(timeText(for: app))
-                            .font(.caption2)
-                            .foregroundColor(.secondary)
-                    }
-                }
-                Spacer()
-                Image(systemName: app.isSigned ? "checkmark.seal.fill" : "exclamationmark.circle")
-                    .foregroundColor(app.isSigned ? .green : .orange)
-            }
-            .padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .cardStyle()
-        }
-        // 卡片与卡片之间的间距
-        .padding(.bottom, 10)
-    }
-
-    // 首页功能入口：仅保留可用的「导入文件」，显示为整条可点的长条卡片。
-    // 导入进行中禁用：importFile 无串行化——大 zip 导入途中再选第二个文件，
-    // 两路导入会互踩进度卡（来回跳）与批量汇总计数。
     private var importBar: some View {
         Button {
-            // 打开选择器前清扫系统代拷 tmp 残留：残留既占空间，也会在磁盘紧张时
-            // 让下一次系统代拷无声失败（delegate 不回调，表现为"点打开没反应"）
             AppFileManager.shared.sweepPickerInboxResidue()
             showFileImporter = true
         } label: {
-            HStack(spacing: 12) {
-                Image(systemName: "square.and.arrow.down.fill")
-                    .font(.system(size: 24))
-                    .foregroundColor(.green)
-                    .frame(width: 44, height: 44)
-                    .background(Color.green.opacity(0.15))
-                    .cornerRadius(10)
-                VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 14) {
+                BrandMark(size: 58)
+                VStack(alignment: .leading, spacing: 4) {
                     Text("导入文件")
-                        .font(.headline)
-                        .foregroundColor(.primary)
-                    Text("导入 IPA / ZIP，支持多选")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
+                        .font(.title3.weight(.semibold))
+                    Text("IPA、ZIP 或证书，支持多选")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                Spacer()
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundColor(.secondary)
+                Spacer(minLength: 0)
+                Image(systemName: "plus.circle.fill")
+                    .font(.title)
+                    .foregroundStyle(Color.accentColor)
+                    .accessibilityHidden(true)
             }
-            .padding()
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(16)
             .cardStyle()
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("home.import")
         .disabled(appState.importProgress != nil)
-        .opacity(appState.importProgress != nil ? 0.55 : 1)
     }
 
-    // 版本号展示：为空时显示"未知"
-    private func versionText(for app: AppInfo) -> String {
-        app.version.isEmpty ? "版本 未知" : "版本 v\(app.version)"
+    private var shortcuts: some View {
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(spacing: 12))
+            : AnyLayout(HStackLayout(spacing: 12))
+        return layout {
+            shortcut("已签应用", icon: "checkmark.seal.fill", tint: .green,
+                     count: appState.installedApps.count, tab: 1)
+            shortcut("有效证书", icon: "key.fill", tint: .indigo,
+                     count: appState.certificates.filter { $0.status == .valid }.count, tab: 3)
+        }
+    }
+
+    private func shortcut(_ title: String, icon: String, tint: Color, count: Int, tab: Int) -> some View {
+        Button {
+            appState.selectedTab = tab
+        } label: {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Image(systemName: icon)
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 32, height: 32)
+                        .background(tint.gradient, in: Circle())
+                    Spacer()
+                    Text(count, format: .number)
+                        .font(.title2.weight(.bold))
+                        .monospacedDigit()
+                }
+                Text(title)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .cardStyle()
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .accessibilityValue("\(count) 个")
+        .accessibilityIdentifier(tab == 1 ? "home.signed" : "home.certificates")
+    }
+
+    private var appsSection: some View {
+        let unsigned = appState.importedApps.filter { !$0.isSigned }
+        let hasSigned = !appState.installedApps.isEmpty
+        return LazyVStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("待签名")
+                    .font(.title2.bold())
+                    .accessibilityAddTraits(.isHeader)
+                Spacer()
+                if !unsigned.isEmpty {
+                    Text("\(unsigned.count) 个应用")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(.horizontal, 4)
+
+            if unsigned.isEmpty {
+                LibraryEmptyState(
+                    symbol: hasSigned ? "checkmark.circle.fill" : "square.stack.3d.up.fill",
+                    title: hasSigned ? "暂无待签名应用" : "还没有导入应用",
+                    message: hasSigned ? "签名后的文件可在已签应用中查看。" : "从「文件」导入 IPA 或 ZIP，也可以在浏览器中下载。",
+                    buttonTitle: hasSigned ? "查看已签应用" : "前往下载"
+                ) {
+                    appState.selectedTab = hasSigned ? 1 : 2
+                }
+                .padding(.top, 12)
+            } else {
+                ForEach(unsigned) { app in
+                    Button {
+                        selectedApp = app
+                    } label: {
+                        LibraryAppRow(app: app, detail: "\(app.version.isEmpty ? "版本未知" : "v" + app.version) · \(timeText(for: app))")
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+                            .cardStyle()
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
     }
 
     private static let fileDateFormatter: DateFormatter = {

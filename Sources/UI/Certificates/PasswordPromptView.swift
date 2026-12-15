@@ -14,48 +14,57 @@ struct PasswordPromptView: View {
     @State private var isImporting = false
 
     var body: some View {
-        NavigationView {
-            VStack(spacing: 20) {
-                Image(systemName: "lock.shield")
-                    .font(.system(size: 48))
-                    .foregroundColor(.accentColor)
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 16) {
+                    Image(systemName: "lock.shield.fill")
+                        .font(.system(size: 52))
+                        .symbolRenderingMode(.hierarchical)
+                        .foregroundStyle(Color.accentColor)
+                        .accessibilityHidden(true)
+                    Text("输入 P12 密码")
+                        .font(.title2.bold())
+                    Text("输入密码以读取证书信息。证书没有设置密码时可直接导入。")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
 
-                Text("输入 P12 密码")
-                    .font(.headline)
-
-                Text("请输入证书的解压密码以读取证书信息；无密码证书可留空直接导入")
-                    .font(.subheadline)
-                    .foregroundColor(.secondary)
-                    .multilineTextAlignment(.center)
-
-                SecureField("证书密码（无密码证书可留空）", text: $password)
-                    .textFieldStyle(.roundedBorder)
-                    .padding(.horizontal)
-                    .autocorrectionDisabled()
-
-                if showError {
-                    Text(errorMessage)
-                        .font(.caption)
-                        .foregroundColor(.red)
-                }
-
-                Button {
-                    importCertificate()
-                } label: {
-                    if isImporting {
-                        ProgressView()
-                            .frame(maxWidth: .infinity)
-                    } else {
-                        Text("导入")
-                            .frame(maxWidth: .infinity)
+                    SecureField("证书密码（可留空）", text: $password)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                        .padding()
+                        .cardStyle()
+                        .submitLabel(.done)
+                        .onSubmit {
+                            if !isImporting { importCertificate() }
+                        }
+                    if showError {
+                        Text(errorMessage)
+                            .font(.footnote)
+                            .foregroundStyle(.red)
                     }
+
+                    Button(action: importCertificate) {
+                        Group {
+                            if isImporting {
+                                ProgressView()
+                            } else {
+                                Text("导入").font(.headline)
+                            }
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                    .buttonBorderShape(.capsule)
+                    .disabled(isImporting)
                 }
-                .buttonStyle(.borderedProminent)
-                .padding(.horizontal)
-                // 允许空密码提交：CertificateManager 支持无密码 P12
-                .disabled(isImporting)
+                .padding(24)
+                .frame(maxWidth: 520)
+                .frame(maxWidth: .infinity)
             }
-            .padding()
+            .scrollDismissesKeyboard(.interactively)
+            .background(Color(.systemGroupedBackground))
             .navigationTitle("证书导入")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

@@ -19,13 +19,15 @@ struct AppIconView: View {
                 Image(uiImage: uiImage)
                     .resizable()
             } else {
-                Image(systemName: "app.fill")
-                    .resizable()
-                    .foregroundColor(.gray)
+                Image(systemName: "shippingbox.fill")
+                    .font(.system(size: size * 0.46))
+                    .foregroundStyle(.secondary)
+                    .frame(width: size, height: size)
+                    .background(Color(.tertiarySystemFill))
             }
         }
         .frame(width: size, height: size)
-        .clipShape(RoundedRectangle(cornerRadius: size * 0.2))
+        .clipShape(RoundedRectangle(cornerRadius: size * 0.225, style: .continuous))
     }
 
     /// 图标缓存：同一路径只解码一次，避免列表滚动/重绘时反复读盘 + 全尺寸解码。
