@@ -19,7 +19,7 @@ def export(bundle, destination):
         manifest = json.loads((folder / "manifest.json").read_text())
         for test in manifest:
             for item in test["attachments"]:
-                match = re.search(r"IPAGaN-(Home|Library|Downloads|Certificates|Settings)\b",
+                match = re.search(r"IPAGaN-(Home|Library|Downloads|Certificates|Settings|Detail|Selection)\b",
                                   item["suggestedHumanReadableName"].replace("_", " "))
                 if match:
                     source = folder / item["exportedFileName"]

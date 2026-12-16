@@ -36,6 +36,9 @@ final class AppNavigationTests: XCTestCase {
                 XCTAssertTrue(app.buttons["certificates.import"].isHittable)
             }
             capture(name)
+            if tab == "已签应用" {
+                checkLibrary(app)
+            }
         }
         let about = app.buttons["settings.about"]
         XCTAssertTrue(about.isHittable, "About button")
@@ -46,6 +49,36 @@ final class AppNavigationTests: XCTestCase {
         alert.buttons["确定"].tap()
         tabBar.buttons["首页"].tap()
         XCTAssertTrue(app.navigationBars["IPA GaN"].waitForExistence(timeout: 5))
+    }
+
+    private func checkLibrary(_ app: XCUIApplication) {
+        let row = app.buttons["library.item"].firstMatch
+        guard row.waitForExistence(timeout: 3) else {
+            XCTAssertTrue(app.buttons["前往首页"].isHittable)
+            return
+        }
+        row.tap()
+        let details = app.navigationBars["应用详情"]
+        XCTAssertTrue(details.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["detail.sign"].exists)
+        let share = app.buttons["detail.share"]
+        XCTAssertTrue(share.isHittable && share.isEnabled)
+        capture("Detail")
+        details.buttons["关闭"].tap()
+
+        app.buttons["selection.begin"].tap()
+        let delete = app.buttons["selection.delete"]
+        XCTAssertTrue(delete.waitForExistence(timeout: 5))
+        XCTAssertFalse(delete.isEnabled)
+        row.tap()
+        XCTAssertTrue(delete.isEnabled)
+        capture("Selection")
+        app.buttons["selection.cancel"].tap()
+        app.buttons["selection.clear"].tap()
+        let alert = app.alerts["全部清除已签应用？"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 5))
+        alert.buttons["取消"].tap()
+        XCTAssertTrue(row.isHittable)
     }
 
     func testShortcutsBookmarksAndSigningPreferences() throws {

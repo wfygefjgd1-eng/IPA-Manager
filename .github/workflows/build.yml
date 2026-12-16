@@ -114,6 +114,10 @@ jobs:
       - name: Recheck navigation in dark mode with large text
         run: |
           xcrun simctl bootstatus "$TEST_DEVICE" -b
+          # 用本次设备包作为列表展示样本。实际重签、描述文件和扩展由 SigningWorkflowTests 独立验证。
+          container=$(xcrun simctl get_app_container "$TEST_DEVICE" com.ipamanager.app data)
+          mkdir -p "$container/Documents/Signed"
+          cp build/artifacts/IPA-GaN-unsigned.ipa "$container/Documents/Signed/Interface-Sample.ipa"
           xcrun simctl ui "$TEST_DEVICE" appearance dark
           xcrun simctl ui "$TEST_DEVICE" content_size extra-extra-extra-large
           bash scripts/build-ios.sh -destination "id=$TEST_DEVICE" -configuration Debug \
@@ -130,6 +134,20 @@ jobs:
             if [[ -d "$bundle" ]]; then
               python3 scripts/export-ui-previews.py "$bundle" "build/previews/$suite"
             fi
+          done
+
+      - name: Confirm both appearances and the populated library were exercised
+        run: |
+          for suite in PackageTests DarkTests; do
+            for page in Home Library Downloads Certificates Settings; do
+              test -s "build/previews/$suite/$page.png"
+            done
+          done
+          for page in Detail Selection; do
+            test -s "build/previews/DarkTests/$page.png" || {
+              echo "::error::Missing $page screenshot. Check the simulator library sample and UI test."
+              exit 1
+            }
           done
 
       - uses: actions/upload-artifact@v4

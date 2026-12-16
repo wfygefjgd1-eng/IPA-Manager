@@ -18,6 +18,7 @@ struct FloatingActionBar: View {
                 Button(action: cancel) {
                     Text("取消").frame(minWidth: 44, minHeight: 44)
                 }
+                .accessibilityIdentifier("selection.cancel")
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 12) {
                         Button(action: toggleAll) {
@@ -43,18 +44,21 @@ struct FloatingActionBar: View {
                         .monospacedDigit()
                         .frame(minHeight: 44)
                 }
+                .accessibilityIdentifier("selection.delete")
                 .disabled(selectedCount == 0)
                 .layoutPriority(1)
             } else {
                 Button(role: .destructive, action: confirmClear) {
                     Label("全部清除", systemImage: "trash").frame(minHeight: 44)
                 }
+                .accessibilityIdentifier("selection.clear")
                 Spacer(minLength: 0)
                 Button(action: select) {
                     Label("选择", systemImage: "checkmark.circle")
                         .fontWeight(.semibold)
                         .frame(minHeight: 44)
                 }
+                .accessibilityIdentifier("selection.begin")
             }
         }
         .font(.body)

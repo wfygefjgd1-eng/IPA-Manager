@@ -50,6 +50,7 @@ struct AppsView: View {
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
+                            .accessibilityIdentifier("library.item")
                             .accessibilityAddTraits(selectedIDs.contains(app.id) ? .isSelected : [])
                             .deleteDisabled(isSelecting)
                         }
@@ -116,7 +117,8 @@ struct AppsView: View {
     /// 实际可删除的勾选数（勾选集合与当前列表的交集大小）：onChange 剪枝之外的
     /// 双保险，保证按钮计数与真实删除数一致
     private var selectedCount: Int {
-        appState.installedApps.lazy.filter { selectedIDs.contains($0.id) }.count
+        guard !selectedIDs.isEmpty else { return 0 }
+        return appState.installedApps.lazy.filter { selectedIDs.contains($0.id) }.count
     }
 
     /// 是否已全选当前列表（用于"全选 / 取消全选"切换）
