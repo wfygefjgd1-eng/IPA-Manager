@@ -1,8 +1,44 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-struct CertificatesView: View {
+/// 续期后旧证书可以继续保留。只要还有有效证书，默认收起管理区。
+struct CertificateAvailability: Equatable {
+    let validCount: Int
+    let nextExpiry: Date?
+    let description: String
+    var needsAttention: Bool { validCount == 0 }
+
+    init(_ certificates: [CertificateInfo], at date: Date = Date()) {
+        let expirations = certificates.compactMap(\.expireDate)
+        let valid = expirations.filter { $0 > date }
+        validCount = valid.count
+        nextExpiry = valid.min()
+        if certificates.isEmpty {
+            description = "尚未导入证书"
+        } else if valid.isEmpty {
+            description = expirations.count == certificates.count ? "证书已过期，请重新导入" : "暂无有效证书"
+        } else {
+            let expired = expirations.count - valid.count
+            description = expired > 0 ? "\(valid.count) 张有效 · \(expired) 张已过期" : "\(valid.count) 张有效"
+        }
+    }
+}
+
+private let certificateDateFormatter: DateFormatter = {
+    let formatter = DateFormatter()
+    formatter.dateFormat = "yyyy-MM-dd"
+    return formatter
+}()
+
+/// 整个设置页共用一张列表，避免嵌套滚动。文件选择和密码弹窗挂在列表上，
+/// 即使导入完成后证书区收起，仍然可以完成弹窗收尾和临时文件清理。
+struct CertificateSettingsList<Preferences: View>: View {
+    @ViewBuilder let preferences: () -> Preferences
     @EnvironmentObject private var appState: AppState
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var manualExpansion: Bool?
+    @State private var referenceDate = Date()
+    @State private var isVisible = false
     @State private var showImporter = false
     @State private var pendingImportURL: URL?
     @State private var managedPendingP12: URL?
@@ -20,16 +56,57 @@ struct CertificatesView: View {
         case profile
     }
 
+    private let certificateAnchor = "settings.certificates"
+
     var body: some View {
-        NavigationStack {
+        let availability = CertificateAvailability(appState.certificates, at: referenceDate)
+        let expanded = manualExpansion ?? availability.needsAttention
+        ScrollViewReader { proxy in
             List {
-                certificatesSection
-                profilesSection
+                preferences()
+                Section {
+                    disclosure(availability, expanded: expanded) {
+                        manualExpansion = !expanded
+                        if !expanded { scrollToCertificates(proxy) }
+                    }
+                    .id(certificateAnchor)
+                }
+                if expanded {
+                    certificatesSection
+                    profilesSection
+                    Section {
+                        importButton
+                            .listRowInsets(EdgeInsets())
+                            .listRowBackground(Color.clear)
+                    }
+                }
             }
             .listStyle(.insetGrouped)
-            .navigationTitle("证书管理")
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                importFloatingBar
+            .onAppear {
+                isVisible = true
+                referenceDate = Date()
+                revealIfRequested(proxy)
+            }
+            .onDisappear {
+                isVisible = false
+                if appState.selectedTab != AppState.settingsTab { manualExpansion = nil }
+            }
+            .onChange(of: appState.certificateSettingsRequested) { _ in
+                if isVisible { revealIfRequested(proxy) }
+            }
+            .onChange(of: scenePhase) { phase in
+                if phase == .active { referenceDate = Date() }
+            }
+            .onChange(of: availability.needsAttention) { _ in
+                manualExpansion = nil
+            }
+            .task(id: availability.nextExpiry) {
+                // 只在临近失效时唤醒，避免轮询或需要退出设置才能更新状态。
+                guard let expiry = availability.nextExpiry else { return }
+                do {
+                    try await Task.sleep(for: .seconds(max(0, expiry.timeIntervalSinceNow)))
+                    referenceDate = Date()
+                } catch { return }
             }
             .sheet(isPresented: $showImporter, onDismiss: {
                 // p12 选中后先让 picker sheet 完整 dismiss，再在 onDismiss 里弹密码框。
@@ -43,6 +120,7 @@ struct CertificatesView: View {
                 // 底部「一键导入证书」全类型（zip/p12/pfx/mobileprovision）
                 DocumentPicker(
                     onPick: { url in
+                        showImporter = false
                         handleImportedFile(url)
                     },
                     contentTypes: pickerContentTypes(for: importTarget),
@@ -85,6 +163,49 @@ struct CertificatesView: View {
         }
     }
 
+    private func revealIfRequested(_ proxy: ScrollViewProxy) {
+        guard appState.certificateSettingsRequested else { return }
+        appState.certificateSettingsRequested = false
+        manualExpansion = true
+        scrollToCertificates(proxy)
+    }
+
+    private func scrollToCertificates(_ proxy: ScrollViewProxy) {
+        DispatchQueue.main.async {
+            proxy.scrollTo(certificateAnchor, anchor: .top)
+        }
+    }
+
+    private func disclosure(_ availability: CertificateAvailability, expanded: Bool,
+                            action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                Image(systemName: "key.fill")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 30, height: 30)
+                    .background(Color.indigo.gradient, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("证书管理").font(.headline)
+                    Text(availability.description)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.vertical, 6)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("证书管理，\(availability.description)")
+        .accessibilityValue(expanded ? "已展开" : "已收起")
+        .accessibilityIdentifier(certificateAnchor)
+    }
+
     private var certificatesSection: some View {
         Section {
             if appState.certificates.isEmpty {
@@ -99,6 +220,7 @@ struct CertificatesView: View {
                     showImporter = true
                 }
                 .disabled(isImporting)
+                .accessibilityIdentifier("certificates.add")
             } else {
                 ForEach(appState.certificates) { certificate in
                     certificateRow(certificate)
@@ -133,6 +255,7 @@ struct CertificatesView: View {
                     showImporter = true
                 }
                 .disabled(isImporting)
+                .accessibilityIdentifier("certificates.profile")
             } else {
                 ForEach(appState.profiles) { profile in
                     profileRow(profile)
@@ -153,7 +276,7 @@ struct CertificatesView: View {
         }
     }
 
-    private var importFloatingBar: some View {
+    private var importButton: some View {
         Button {
             importTarget = nil
             showImporter = true
@@ -168,8 +291,8 @@ struct CertificatesView: View {
         .disabled(isImporting)
         .accessibilityIdentifier("certificates.import")
         .frame(maxWidth: 520)
-        .padding(.horizontal, 20)
-        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 2)
     }
 
     /// 文档选择器按导入目标限定类型：证书 → p12/pfx/zip；描述文件 → mobileprovision/zip；全类型 → 所有
@@ -378,17 +501,8 @@ struct CertificatesView: View {
         }
     }
 
-    /// 有效期范围文案："yyyy-MM-dd ~ yyyy-MM-dd"，缺失端显示"未知"。
-    /// formatter 缓存为 static（DateFormatter 创建开销毫秒级，旧实现每行每次
-    /// 渲染各建 2 个；证书/描述文件列表随 body 重算反复创建）。
-    private static let dateFormatter: DateFormatter = {
-        let f = DateFormatter()
-        f.dateFormat = "yyyy-MM-dd"
-        return f
-    }()
-
     private func dateSpanText(_ start: Date?, _ end: Date?) -> String {
-        let f = Self.dateFormatter
+        let f = certificateDateFormatter
         let startText = start.map { f.string(from: $0) } ?? "未知"
         let endText = end.map { f.string(from: $0) } ?? "未知"
         return "\(startText) ~ \(endText)"

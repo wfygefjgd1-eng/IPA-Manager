@@ -18,7 +18,7 @@ struct SettingsView: View {
 
     var body: some View {
         NavigationStack {
-            List {
+            CertificateSettingsList {
                 Section {
                     aboutRow
                 } footer: {
@@ -69,7 +69,6 @@ struct SettingsView: View {
                     Text("报告包含导入、下载、签名和安装时的错误记录。")
                 }
             }
-            .listStyle(.insetGrouped)
             .navigationTitle("设置")
             .alert("IPA GaN", isPresented: $showAbout) {
                 Button("确定", role: .cancel) {}

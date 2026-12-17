@@ -5,6 +5,8 @@ struct BrowserView: View {
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var appState: AppState
     @State private var urlString: String
+    @State private var addressDraft = ""
+    @FocusState private var addressFocused: Bool
     @State private var isLoading = false
     @State private var canGoBack = false
     @State private var canGoForward = false
@@ -25,130 +27,163 @@ struct BrowserView: View {
     }
 
     var body: some View {
-        NavigationView {
-            VStack(spacing: 0) {
-                // Safari 风格地址栏：大号圆角胶囊 + 锁标识 + 加载指示，浅色底融入导航栏
-            HStack(spacing: 8) {
-                // 安全状态：https 显示锁，http 显示警示，加载中显示进度
-                Group {
-                    if isLoading {
-                        ProgressView()
-                            .scaleEffect(0.8)
-                    } else if urlString.lowercased().hasPrefix("https://") {
-                        Image(systemName: "lock.fill")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundColor(.secondary)
-                    } else {
-                        Image(systemName: "lock.open")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundColor(.orange)
-                    }
-                }
-                .frame(width: 16)
-
-                TextField("搜索或输入网址", text: $urlString)
-                    .keyboardType(.URL)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .submitLabel(.go)
-                    .onSubmit {
-                        navigate(to: urlString)
-                    }
-                    .font(.footnote)
-                    .foregroundColor(.primary)
-
-                // 无内容时显示站点图标占位；有内容时显示清除按钮（Safari 同款）
-                if urlString.isEmpty {
-                    Image(systemName: "safari")
-                        .font(.caption2)
-                        .foregroundColor(.secondary)
-                } else {
-                    Button {
-                        urlString = ""
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.caption)
-                            .foregroundColor(.secondary.opacity(0.5))
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(.horizontal, 12)
-            .frame(height: 38)
-            .background {
-                Capsule()
-                    .fill(Color(.systemGray5).opacity(0.85))
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-
+        VStack(spacing: 0) {
             WebView(
                 initialURL: initialURL,
                 isLoading: $isLoading,
                 canGoBack: $canGoBack,
                 canGoForward: $canGoForward,
-                onDownloadDetected: { url in
-                    // 命中下载链接：不再弹确认框，直接开始下载并切到“下载”标签页
-                    startDownload(url)
-                },
+                onDownloadDetected: startDownload,
                 onURLChanged: { pageURL in
-                    // 页面加载完成回写地址栏（WebView 不再监听 urlString 绑定：
-                    // 旧实现地址栏逐键输入都会改变绑定并触发 updateUIView 的真实
-                    // 导航——每个字符一次网络请求，还会覆盖用户正在输入的文本）
-                    urlString = pageURL
+                    // 只回写页面地址，加载结束时不覆盖用户正在输入的草稿。
+                    if !pageURL.isEmpty { urlString = pageURL }
                 },
                 onLoadFailed: { message in
                     showToastMessage(message, duration: 3)
                 }
             )
-            .ignoresSafeArea(edges: .bottom)
-
-            Divider()
-
-            toolbar
+            .overlay(alignment: .bottom) {
+                if showToast {
+                    Text(toastMessage)
+                        .font(.footnote.weight(.medium))
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 12)
+                        .background(.thickMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                        .shadow(color: .black.opacity(0.12), radius: 7, y: 3)
+                        .padding(16)
+                        .allowsHitTesting(false)
+                        .accessibilityIdentifier("browser.notice")
+                        .transition(.opacity)
+                }
+            }
+            addressBar
         }
-        .navigationTitle("浏览器")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .navigationBarLeading) {
-                Button("关闭") {
-                    dismiss()
-                }
-            }
-            ToolbarItem(placement: .navigationBarTrailing) {
-                Button {
-                    addCurrentPageToBookmarks()
-                } label: {
-                    Image(systemName: "plus")
-                }
-            }
+        .background(Color(.systemGroupedBackground))
+        .overlay(alignment: .leading) {
+            BrowserEdgeActions(page: .browser, upper: { dismiss() }, lower: addCurrentPageToBookmarks)
         }
         .sheet(isPresented: $showBookmarks) {
             BookmarkView { url in
-                urlString = url.absoluteString
                 showBookmarks = false
-                // 显式导航走通知（与后退/前进/刷新同一通道），不再依赖绑定变化
-                NotificationCenter.default.post(name: .browserNavigate, object: url)
+                navigate(to: url.absoluteString)
             }
         }
-        // 轻提示：收藏当前页面等操作结果
-        .overlay(alignment: .bottom) {
-            if showToast {
-                Text(toastMessage)
-                    .font(.footnote)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 8)
-                    .background(Capsule().fill(Color.black.opacity(0.75)))
-                    .foregroundColor(.white)
-                    .padding(.bottom, 20)
-                    .transition(.opacity)
-            }
-        }
-        .animation(.easeInOut(duration: 0.25), value: showToast)
-        .onAppear {
+        .animation(.easeInOut(duration: 0.2), value: showToast)
+        .onDisappear {
+            toastWorkItem?.cancel()
             showToast = false
         }
-        } // NavigationView
+    }
+
+    /// 浏览时展示域名，编辑时才显示完整地址。只有明确提交才让 WebKit 发出请求。
+    private var addressBar: some View {
+        HStack(spacing: 0) {
+            if addressFocused {
+                Button("取消") { addressFocused = false }
+                    .font(.body)
+                    .frame(minWidth: 52, minHeight: 48)
+            } else {
+                pageMenu
+            }
+
+            HStack(spacing: 6) {
+                if isLoading && !addressFocused {
+                    ProgressView().controlSize(.small)
+                } else if !addressFocused {
+                    let secure = urlString.lowercased().hasPrefix("https://")
+                    Image(systemName: secure ? "lock.fill" : "lock.open")
+                        .font(.caption)
+                        .foregroundColor(secure ? .secondary : .orange)
+                        .accessibilityLabel(secure ? "HTTPS" : "HTTP")
+                }
+                TextField("输入网址", text: Binding(
+                    get: { addressFocused ? addressDraft : (URL(string: urlString)?.host ?? urlString) },
+                    set: { addressDraft = $0 }
+                ))
+                .font(.subheadline)
+                .keyboardType(.URL)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .submitLabel(.go)
+                .focused($addressFocused)
+                .onChange(of: addressFocused) { editing in
+                    if editing { addressDraft = urlString }
+                }
+                .onSubmit {
+                    navigate(to: addressDraft)
+                    addressFocused = false
+                }
+                .frame(minHeight: 44)
+                .accessibilityLabel("网址")
+                .accessibilityIdentifier("browser.address")
+            }
+            .padding(.horizontal, 5)
+
+            if addressFocused {
+                Button {
+                    addressDraft = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(.secondary)
+                        .frame(width: 48, height: 48)
+                }
+                .accessibilityLabel("清空网址")
+                .accessibilityIdentifier("browser.clear")
+            } else {
+                Button {
+                    NotificationCenter.default.post(name: isLoading ? .browserStopLoading : .browserReload, object: nil)
+                } label: {
+                    Image(systemName: isLoading ? "stop.fill" : "arrow.clockwise")
+                        .font(.body.weight(.medium))
+                        .frame(width: 48, height: 48)
+                }
+                .accessibilityLabel(isLoading ? "停止加载" : "重新加载")
+            }
+        }
+        .padding(.horizontal, 4)
+        .background(Color(.secondarySystemGroupedBackground), in: Capsule())
+        .overlay { Capsule().strokeBorder(Color.primary.opacity(0.07)) }
+        .shadow(color: .black.opacity(0.06), radius: 5, y: 2)
+        .frame(maxWidth: 660)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .frame(maxWidth: .infinity)
+        .background(.regularMaterial)
+    }
+
+    /// 保留前进、后退手势。低频操作统一从地址栏打开，不再重复放置悬浮按钮。
+    private var pageMenu: some View {
+        Menu {
+            Button {
+                NotificationCenter.default.post(name: .browserGoBack, object: nil)
+            } label: {
+                Label("后退", systemImage: "chevron.backward")
+            }
+            .disabled(!canGoBack)
+            Button {
+                NotificationCenter.default.post(name: .browserGoForward, object: nil)
+            } label: {
+                Label("前进", systemImage: "chevron.forward")
+            }
+            .disabled(!canGoForward)
+            Divider()
+            Button { showBookmarks = true } label: {
+                Label("查看书签", systemImage: "book")
+            }
+            Button {
+                NotificationCenter.default.post(name: .browserOpenBrowser, object: nil)
+            } label: {
+                Label("用系统浏览器打开", systemImage: "safari")
+            }
+        } label: {
+            Image(systemName: "ellipsis.circle")
+                .font(.title3)
+                .frame(width: 48, height: 48)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel("网页操作")
+        .accessibilityIdentifier("browser.menu")
     }
 
     /// 统一的 toast 展示：新 toast 取消上一个的隐藏计时器（避免互踩——
@@ -162,88 +197,6 @@ struct BrowserView: View {
         }
         toastWorkItem = work
         DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: work)
-    }
-
-    private var toolbar: some View {
-        HStack(spacing: 14) {
-            // 后退/前进：Safari 风格小圆点按钮，禁用时更淡
-            Button {
-                NotificationCenter.default.post(name: .browserGoBack, object: nil)
-            } label: {
-                Image(systemName: "chevron.left")
-                    .font(.system(size: 15, weight: .semibold))
-                    .frame(width: 34, height: 34)
-                    .background(Circle().fill(Color.primary.opacity(0.06)))
-            }
-            .disabled(!canGoBack)
-            .opacity(canGoBack ? 1 : 0.35)
-            .buttonStyle(.plain)
-
-            Button {
-                NotificationCenter.default.post(name: .browserGoForward, object: nil)
-            } label: {
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 15, weight: .semibold))
-                    .frame(width: 34, height: 34)
-                    .background(Circle().fill(Color.primary.opacity(0.06)))
-            }
-            .disabled(!canGoForward)
-            .opacity(canGoForward ? 1 : 0.35)
-            .buttonStyle(.plain)
-
-            Spacer()
-
-            // 重新加载/停止：与 Safari 加载指示一致（加载中显示停止，否则显示刷新）
-            Button {
-                if isLoading {
-                    NotificationCenter.default.post(name: .browserStopLoading, object: nil)
-                } else {
-                    NotificationCenter.default.post(name: .browserReload, object: nil)
-                }
-            } label: {
-                Image(systemName: isLoading ? "xmark" : "arrow.clockwise")
-                    .font(.system(size: 14, weight: .medium))
-                    .frame(width: 34, height: 34)
-                    .background(Circle().fill(Color.primary.opacity(0.06)))
-            }
-            .buttonStyle(.plain)
-
-            Spacer()
-
-            Button {
-                NotificationCenter.default.post(name: .browserOpenBrowser, object: nil)
-            } label: {
-                Image(systemName: "safari")
-                    .font(.system(size: 15, weight: .medium))
-                    .frame(width: 34, height: 34)
-                    .background(Circle().fill(Color.primary.opacity(0.06)))
-            }
-            .buttonStyle(.plain)
-
-            Button {
-                showBookmarks = true
-            } label: {
-                Image(systemName: "bookmark")
-                    .font(.system(size: 15, weight: .medium))
-                    .frame(width: 34, height: 34)
-                    .background(Circle().fill(Color.primary.opacity(0.06)))
-            }
-            .buttonStyle(.plain)
-
-            Button {
-                dismiss()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 15, weight: .semibold))
-                    .frame(width: 34, height: 34)
-                    .background(Circle().fill(Color.primary.opacity(0.06)))
-            }
-            .buttonStyle(.plain)
-        }
-        .padding(.horizontal, 16)
-        .padding(.top, 8)
-        .padding(.bottom, 6)
-        .background(.ultraThinMaterial)
     }
 
     private func startDownload(_ url: URL) {
@@ -493,8 +446,7 @@ private struct WebView: UIViewRepresentable {
                 self.parent.isLoading = false
                 self.parent.canGoBack = webView.canGoBack
                 self.parent.canGoForward = webView.canGoForward
-                // 页面最终地址回写地址栏（地址栏编辑不再触发导航，覆盖输入的
-                // 风险仅剩"输入时页面恰好加载完成"的极小窗口）
+                // 回写实际页面地址，保留仍在编辑的草稿。
                 self.parent.onURLChanged(webView.url?.absoluteString ?? "")
             }
         }

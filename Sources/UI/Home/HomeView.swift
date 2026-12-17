@@ -207,16 +207,18 @@ struct HomeView: View {
             : AnyLayout(HStackLayout(spacing: 12))
         return layout {
             shortcut("已签应用", icon: "checkmark.seal.fill", tint: .green,
-                     count: appState.installedApps.count, tab: 1)
+                     count: appState.installedApps.count, identifier: "home.signed") {
+                appState.selectedTab = 1
+            }
             shortcut("有效证书", icon: "key.fill", tint: .indigo,
-                     count: appState.certificates.filter { $0.status == .valid }.count, tab: 3)
+                     count: appState.certificates.filter { $0.status == .valid }.count,
+                     identifier: "home.certificates", action: appState.openCertificateSettings)
         }
     }
 
-    private func shortcut(_ title: String, icon: String, tint: Color, count: Int, tab: Int) -> some View {
-        Button {
-            appState.selectedTab = tab
-        } label: {
+    private func shortcut(_ title: String, icon: String, tint: Color, count: Int,
+                          identifier: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
                     Image(systemName: icon)
@@ -242,7 +244,7 @@ struct HomeView: View {
         .buttonStyle(.plain)
         .accessibilityLabel(title)
         .accessibilityValue("\(count) 个")
-        .accessibilityIdentifier(tab == 1 ? "home.signed" : "home.certificates")
+        .accessibilityIdentifier(identifier)
     }
 
     private var appsSection: some View {
@@ -468,7 +470,7 @@ struct HomeView: View {
     /// 否则（如证书包 zip）提示去证书页导入，而不是把底层解析错误直接抛给用户。
     private func zipImportFailureMessage(_ detail: String) -> String {
         if detail.contains("未找到 .app") {
-            return "该 ZIP 不含应用（无 .app/.ipa），可能是证书包，请到证书页导入。\n\(detail)"
+            return "该 ZIP 不含应用（无 .app/.ipa），可能是证书包，请到「设置 → 证书管理」导入。\n\(detail)"
         }
         return detail
     }

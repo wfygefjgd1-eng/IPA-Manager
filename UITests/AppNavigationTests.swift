@@ -20,24 +20,31 @@ final class AppNavigationTests: XCTestCase {
     func testHomeTabsAndAbout() {
         let app = launchApp()
         let tabBar = app.tabBars.firstMatch
+        XCTAssertEqual(tabBar.buttons.count, 4)
+        XCTAssertFalse(tabBar.buttons["证书"].exists)
         XCTAssertTrue(app.buttons["home.import"].isHittable)
         capture("Home")
+        var populated = false
         for (tab, title, name) in [("已签应用", "已签应用", "Library"), ("下载", "下载", "Downloads"),
-                                   ("证书", "证书管理", "Certificates"), ("设置", "设置", "Settings")] {
+                                   ("设置", "设置", "Settings")] {
             let button = tabBar.buttons[tab]
             XCTAssertTrue(button.waitForExistence(timeout: 5), "Missing tab \(tab)")
             button.tap()
             XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 5), "Missing title \(title)")
             if tab == "下载" {
-                XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "下载任务"))
-                    .firstMatch.waitForExistence(timeout: 5), "Downloads view")
                 XCTAssertTrue(app.buttons["downloads.browser"].isHittable)
-            } else if tab == "证书" {
-                XCTAssertTrue(app.buttons["certificates.import"].isHittable)
+                if populated {
+                    XCTAssertTrue(app.buttons["继续下载"].firstMatch.waitForExistence(timeout: 8))
+                } else {
+                    XCTAssertTrue(app.staticTexts["下载任务为空"].waitForExistence(timeout: 5))
+                }
             }
             capture(name)
             if tab == "已签应用" {
+                populated = app.buttons["library.item"].firstMatch.waitForExistence(timeout: 3)
                 checkLibrary(app)
+            } else if tab == "下载" {
+                checkBrowser(app, populated: populated)
             }
         }
         let about = app.buttons["settings.about"]
@@ -47,13 +54,75 @@ final class AppNavigationTests: XCTestCase {
         let alert = app.alerts["IPA GaN"]
         XCTAssertTrue(alert.waitForExistence(timeout: 5), "About alert")
         alert.buttons["确定"].tap()
+        checkCertificates(app, hasValid: populated)
         tabBar.buttons["首页"].tap()
         XCTAssertTrue(app.navigationBars["IPA GaN"].waitForExistence(timeout: 5))
     }
 
+    private func checkCertificates(_ app: XCUIApplication, hasValid: Bool) {
+        let disclosure = app.buttons["settings.certificates"]
+        if !disclosure.isHittable { app.swipeUp() }
+        XCTAssertTrue(disclosure.isHittable)
+        XCTAssertEqual(disclosure.value as? String, hasValid ? "已收起" : "已展开")
+        if hasValid {
+            capture("Collapsed")
+            disclosure.tap()
+        } else {
+            disclosure.tap()
+            XCTAssertEqual(disclosure.value as? String, "已收起")
+            disclosure.tap()
+        }
+        XCTAssertEqual(disclosure.value as? String, "已展开")
+        let importButton = app.buttons["certificates.import"]
+        if !importButton.isHittable { app.swipeUp() }
+        XCTAssertTrue(importButton.isHittable)
+        XCTAssertTrue(app.buttons["certificates.profile"].isHittable)
+        if !hasValid { XCTAssertTrue(app.buttons["certificates.add"].isHittable) }
+        capture("Certificates")
+    }
+
+    private func checkBrowser(_ app: XCUIApplication, populated: Bool) {
+        let browser = app.buttons["downloads.browser"]
+        let bookmarks = app.buttons["downloads.bookmarks"]
+        XCTAssertTrue(browser.isHittable && bookmarks.isHittable)
+        let upper = browser.frame
+        let lower = bookmarks.frame
+        XCTAssertGreaterThanOrEqual(min(upper.height, lower.height), 50)
+        XCTAssertGreaterThanOrEqual(lower.minY - upper.maxY, 14)
+        XCTAssertLessThanOrEqual(upper.minX, 12)
+        XCTAssertGreaterThan(lower.minX, upper.minX)
+        XCTAssertEqual((upper.midY + lower.midY) / 2, app.frame.midY, accuracy: 24)
+        if populated {
+            app.swipeUp()
+            let resume = app.buttons["继续下载"].firstMatch
+            XCTAssertGreaterThan(resume.frame.minX, lower.maxX)
+            XCTAssertEqual(browser.frame, upper)
+            XCTAssertEqual(bookmarks.frame, lower)
+            capture("DownloadsScrolled")
+        }
+        browser.tap()
+        let close = app.buttons["browser.close"]
+        let save = app.buttons["browser.addBookmark"]
+        XCTAssertTrue(close.waitForExistence(timeout: 20))
+        XCTAssertTrue(close.isHittable && save.isHittable)
+        XCTAssertTrue(app.textFields["browser.address"].exists)
+        capture("Browser")
+        print("Edge actions: \(upper) \(lower), browser: \(close.frame) \(save.frame)")
+        for (original, current) in [(upper, close.frame), (lower, save.frame)] {
+            XCTAssertEqual(original.midY, current.midY, accuracy: 2)
+            XCTAssertEqual(original.midX, current.midX, accuracy: 2)
+            XCTAssertEqual(original.size, current.size)
+        }
+        save.tap()
+        XCTAssertTrue(app.staticTexts["browser.notice"].waitForExistence(timeout: 5))
+        close.tap()
+        XCTAssertTrue(browser.waitForExistence(timeout: 10))
+        XCTAssertTrue(bookmarks.isHittable)
+    }
+
     private func checkLibrary(_ app: XCUIApplication) {
         let row = app.buttons["library.item"].firstMatch
-        guard row.waitForExistence(timeout: 3) else {
+        guard row.exists else {
             XCTAssertTrue(app.buttons["前往首页"].isHittable)
             return
         }
@@ -84,11 +153,18 @@ final class AppNavigationTests: XCTestCase {
     func testShortcutsBookmarksAndSigningPreferences() throws {
         let app = launchApp()
         let tabBar = app.tabBars.firstMatch
-        for (shortcut, title) in [("home.signed", "已签应用"), ("home.certificates", "证书管理")] {
+        for (shortcut, title) in [("home.signed", "已签应用"), ("home.certificates", "设置")] {
             let button = app.buttons[shortcut]
             XCTAssertTrue(button.isHittable)
             button.tap()
             XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 5))
+            if shortcut == "home.certificates" {
+                let disclosure = app.buttons["settings.certificates"]
+                XCTAssertTrue(disclosure.waitForExistence(timeout: 5))
+                XCTAssertEqual(disclosure.value as? String, "已展开")
+                XCTAssertTrue(disclosure.isHittable)
+                XCTAssertTrue(app.buttons["certificates.import"].isHittable)
+            }
             tabBar.buttons["首页"].tap()
         }
 
@@ -96,12 +172,20 @@ final class AppNavigationTests: XCTestCase {
         app.buttons["downloads.bookmarks"].tap()
         let bookmarks = app.navigationBars["书签"]
         XCTAssertTrue(bookmarks.waitForExistence(timeout: 5))
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "GitHub")).firstMatch.tap()
+        let close = app.buttons["browser.close"]
+        XCTAssertTrue(close.waitForExistence(timeout: 15))
+        close.tap()
+        app.buttons["downloads.bookmarks"].tap()
+        XCTAssertTrue(bookmarks.waitForExistence(timeout: 5))
         bookmarks.buttons["关闭"].tap()
         XCTAssertTrue(app.buttons["downloads.browser"].waitForExistence(timeout: 5))
+        XCTAssertFalse(close.exists)
 
         tabBar.buttons["设置"].tap()
         let manual = app.switches["settings.manual"].firstMatch
         let automatic = app.switches["settings.auto"].firstMatch
+        if !manual.isHittable { app.swipeDown() }
         XCTAssertTrue(manual.waitForExistence(timeout: 5))
         let before = try XCTUnwrap(manual.value as? String)
         let automaticBefore = try XCTUnwrap(automatic.value as? String)

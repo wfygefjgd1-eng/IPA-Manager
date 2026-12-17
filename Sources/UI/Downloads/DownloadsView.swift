@@ -24,10 +24,9 @@ struct DownloadsView: View {
                     LibraryEmptyState(
                         symbol: "arrow.down.circle.fill",
                         title: "下载任务为空",
-                        message: "在浏览器中打开 IPA 或 ZIP 链接，即可在这里查看下载进度。",
-                        buttonTitle: "打开浏览器",
-                        action: openBrowser
+                        message: "用左侧的浏览器或书签打开 IPA 或 ZIP 链接，即可开始下载。"
                     )
+                    .padding(.leading, BrowserEdgeActions.contentInset)
                     .scrollableWhenNeeded()
                 } else {
                     List {
@@ -49,6 +48,8 @@ struct DownloadsView: View {
                         }
                     }
                     .listStyle(.insetGrouped)
+                    // 为左侧悬浮按钮预留独立空间，不随滚动或下载进度变化。
+                    .padding(.leading, BrowserEdgeActions.contentInset - 16)
                     .safeAreaInset(edge: .bottom, spacing: 0) {
                         floatingActionBar
                     }
@@ -57,24 +58,10 @@ struct DownloadsView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color(.systemGroupedBackground))
             .navigationTitle("下载")
-            .toolbar {
-                ToolbarItemGroup(placement: .navigationBarTrailing) {
-                    Button { showBookmarks = true } label: {
-                        Label("书签", systemImage: "bookmark")
-                    }
-                    .accessibilityIdentifier("downloads.bookmarks")
-                    Button(action: openBrowser) {
-                        Label("浏览器", systemImage: "safari")
-                    }
-                    .accessibilityIdentifier("downloads.browser")
-                }
-            }
-            .sheet(isPresented: $showBrowser) {
-                if let url = initialBrowserURL {
-                    BrowserView(initialURL: url)
-                } else {
-                    BrowserView()
-                }
+            .fullScreenCover(isPresented: $showBrowser, onDismiss: {
+                initialBrowserURL = nil
+            }) {
+                BrowserView(initialURL: initialBrowserURL)
             }
             .sheet(isPresented: $showBookmarks, onDismiss: {
                 // 点书签 → 关书签 sheet → onDismiss 里再开浏览器 sheet。
@@ -108,7 +95,15 @@ struct DownloadsView: View {
                 Text("将取消并移除全部 \(tasks.count) 个下载任务，此操作不可撤销。")
             }
             .onReceive(downloads.$items) { items in
+                if items.isEmpty && isSelecting { exitSelection() }
                 if !selectedIDs.isEmpty { selectedIDs.formIntersection(items.map(\.id)) }
+            }
+        }
+        .overlay(alignment: .leading) {
+            BrowserEdgeActions(page: .downloads, upper: openBrowser) {
+                // 取消书签选择时，不能重新打开上一次已关闭的网址。
+                initialBrowserURL = nil
+                showBookmarks = true
             }
         }
     }

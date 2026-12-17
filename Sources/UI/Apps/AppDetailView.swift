@@ -854,7 +854,7 @@ struct SignOptionsView: View {
 
                 Section("选择证书") {
                     if appState.certificates.isEmpty {
-                        Text("还没有证书，请先在「证书」标签页导入 P12/zip 证书包")
+                        Text("还没有证书，请先在「设置 → 证书管理」导入 P12 或 ZIP 证书包")
                             .font(.subheadline)
                             .foregroundColor(.secondary)
                     } else {
@@ -883,7 +883,7 @@ struct SignOptionsView: View {
 
                 Section("选择描述文件") {
                     if appState.profiles.isEmpty {
-                        Text("还没有描述文件，请先在「证书」标签页导入 mobileprovision/zip 证书包")
+                        Text("还没有描述文件，请先在「设置 → 证书管理」导入描述文件或 ZIP 证书包")
                             .font(.subheadline)
                             .foregroundColor(.secondary)
                     } else {

@@ -52,13 +52,13 @@ struct LibraryAppRow: View {
     }
 }
 
-/// iOS 16 也能使用的空列表引导，始终提供一个可执行的下一步。
+/// 页面上已有常驻操作入口时，不重复显示引导按钮。
 struct LibraryEmptyState: View {
     let symbol: String
     let title: String
     let message: String
-    let buttonTitle: String
-    let action: () -> Void
+    var buttonTitle: String?
+    var action: (() -> Void)?
 
     var body: some View {
         VStack(spacing: 10) {
@@ -74,15 +74,17 @@ struct LibraryEmptyState: View {
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            Button(action: action) {
-                Text(buttonTitle)
-                    .font(.body.weight(.semibold))
-                    .padding(.horizontal, 12)
-                    .frame(minHeight: 30)
+            if let buttonTitle, let action {
+                Button(action: action) {
+                    Text(buttonTitle)
+                        .font(.body.weight(.semibold))
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: 30)
+                }
+                .buttonStyle(.bordered)
+                .buttonBorderShape(.capsule)
+                .padding(.top, 8)
             }
-            .buttonStyle(.bordered)
-            .buttonBorderShape(.capsule)
-            .padding(.top, 8)
         }
         .multilineTextAlignment(.center)
         .frame(maxWidth: .infinity)

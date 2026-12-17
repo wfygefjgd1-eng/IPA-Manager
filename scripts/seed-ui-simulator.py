@@ -1,0 +1,35 @@
+#!/usr/bin/env python3
+"""Seed only the temporary test simulator, using the same JSON layout as build 220."""
+
+import json
+import plistlib
+import sys
+import time
+import uuid
+from pathlib import Path
+
+
+def seed(container):
+    if "CoreSimulator" not in container.parts or not (container / "Documents/Signed/Interface-Sample.ipa").is_file():
+        raise ValueError("Expected the prepared UI test simulator container")
+    path = container / "Library/Preferences/com.ipamanager.app.plist"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    values = plistlib.loads(path.read_bytes()) if path.is_file() else {}
+    now = time.time() - 978307200  # JSONEncoder.Date uses 2001-01-01 UTC.
+    # Display metadata only. No private key, real certificate or live download.
+    values["stored_certificates"] = json.dumps([{
+        "id": str(uuid.uuid4()), "name": "测试证书", "teamID": "LOCALTEST1",
+        "commonName": "", "organization": "IPA GaN", "isPasswordProtected": False,
+        "startDate": now - 86400, "expireDate": now + 30 * 86400,
+    }]).encode()
+    values["stored_download_tasks"] = json.dumps([{
+        "id": str(uuid.uuid4()), "fileName": f"Sample-{i:02d}.ipa",
+        "url": f"https://example.invalid/sample-{i}.ipa",
+        "totalBytes": 50 * 1024 * 1024, "receivedBytes": (i * 7 % 49 + 1) * 1024 * 1024,
+        "createdAt": now - i, "status": "paused",
+    } for i in range(1, 25)]).encode()
+    path.write_bytes(plistlib.dumps(values, fmt=plistlib.FMT_BINARY))
+
+
+if __name__ == "__main__":
+    seed(Path(sys.argv[1]).resolve())

@@ -19,7 +19,8 @@ if [[ "${!#}" == test ]]; then
   for case_name in testDeviceIPASigningWithExtensions testCertificateZIPImport testImportRollback \
     testSingleEntryExtraction testMixed214And218Data testUnindexed218PackagesOnly \
     testMetadataReadOnLargeArchive testDownloadProgressIsRowLocal testInstallTransfer testHomeTabsAndAbout \
-    testShortcutsBookmarksAndSigningPreferences testAppIdentityAndBrandAsset; do
+    testShortcutsBookmarksAndSigningPreferences testAppIdentityAndBrandAsset \
+    testCertificateExpansionAtExpiry testCertificateRenewalAndUnknownExpiry testBookmarkPersistence; do
     grep -E "Test Case .*${case_name}.* passed" "$log" >/dev/null || {
       echo "::error::Missing successful regression test $case_name"
       exit 1

@@ -24,17 +24,11 @@ struct ContentView: View {
                 }
                 .tag(2)
 
-            CertificatesView()
-                .tabItem {
-                    Label("证书", systemImage: "lock.shield")
-                }
-                .tag(3)
-
             SettingsView()
                 .tabItem {
                     Label("设置", systemImage: "gearshape")
                 }
-                .tag(4)
+                .tag(AppState.settingsTab)
         }
         // 统一浮层：一条龙进度弹窗（导入→签名→安装）与全局 toast 同挂一个容器、
         // 垂直排布，置于屏幕中央（用户要求：处理状态一眼可见，不再沉在底部被拇指遮挡）。

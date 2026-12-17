@@ -34,12 +34,17 @@ jobs:
             echo "::error::Missing the working build 214 baseline"
             exit 1
           }
+          # 用户已在真机使用 220。以成功的 #243 为准，避免从旧默认分支重新开始。
+          git merge-base --is-ancestor 0c3847e9e627f58bd6fb684f5a82536e1da782a6 HEAD || {
+            echo "::error::Missing the working IPA GaN 1.0.220 baseline from run 243"
+            exit 1
+          }
           latest=$(gh release view --json tagName --jq .tagName)
           git merge-base --is-ancestor "refs/tags/$latest" HEAD || {
             echo "::error::Current revision does not contain the latest release $latest"
             exit 1
           }
-          echo "::notice::Build 214 ancestry confirmed. Previous release $latest. Source $GITHUB_SHA"
+          echo "::notice::Build 214 and 220 ancestry confirmed. Previous release $latest. Source $GITHUB_SHA"
 
       - name: Set up Xcode and XcodeGen
         run: |
@@ -118,6 +123,10 @@ jobs:
           container=$(xcrun simctl get_app_container "$TEST_DEVICE" com.ipamanager.app data)
           mkdir -p "$container/Documents/Signed"
           cp build/artifacts/IPA-GaN-unsigned.ipa "$container/Documents/Signed/Interface-Sample.ipa"
+          # 只修改此临时模拟器已关闭的应用容器。冷启动后由正式的存储读取路径恢复样例。
+          xcrun simctl shutdown "$TEST_DEVICE"
+          python3 scripts/seed-ui-simulator.py "$container"
+          xcrun simctl bootstatus "$TEST_DEVICE" -b
           xcrun simctl ui "$TEST_DEVICE" appearance dark
           xcrun simctl ui "$TEST_DEVICE" content_size extra-extra-extra-large
           bash scripts/build-ios.sh -destination "id=$TEST_DEVICE" -configuration Debug \
@@ -139,11 +148,11 @@ jobs:
       - name: Confirm both appearances and the populated library were exercised
         run: |
           for suite in PackageTests DarkTests; do
-            for page in Home Library Downloads Certificates Settings; do
+            for page in Home Library Downloads Browser Certificates Settings; do
               test -s "build/previews/$suite/$page.png"
             done
           done
-          for page in Detail Selection; do
+          for page in Detail Selection DownloadsScrolled Collapsed; do
             test -s "build/previews/DarkTests/$page.png" || {
               echo "::error::Missing $page screenshot. Check the simulator library sample and UI test."
               exit 1

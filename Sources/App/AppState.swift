@@ -31,6 +31,14 @@ final class AppState: ObservableObject {
     @Published var selectedCertificate: CertificateInfo?
     @Published var selectedProfile: ProvisioningInfo?
     @Published var selectedTab: Int = 0
+    static let settingsTab = 3
+    @Published var certificateSettingsRequested = false
+
+    /// 首页快捷入口和外部文件导入共用。设置页滚到证书后消费本次请求。
+    func openCertificateSettings() {
+        certificateSettingsRequested = true
+        selectedTab = Self.settingsTab
+    }
 
     /// 首页导入进度（nil = 无导入进行中）；多文件导入时随文件逐个推进
     @Published var importProgress: ImportProgress?
@@ -934,13 +942,13 @@ final class AppState: ObservableObject {
             Logger.warning("自动签名跳过：无有效默认证书（\(app.name)）")
             // 用户可见反馈：自动一条龙静默跳过时，分享/导入方视角就是"毫无动静"
             // （尤其分享面板投递场景），给出下一步指引而不只是写日志
-            showToast("已导入「\(app.name)」，未自动签名：请先在「证书」页设置默认证书")
+            showToast("已导入「\(app.name)」，请先在「设置 → 证书管理」中选择默认证书")
             return false
         }
         guard let profile = selectedProfile, profile.status == .valid,
               profiles.contains(where: { $0.id == profile.id }) else {
             Logger.warning("自动签名跳过：无有效默认描述文件（\(app.name)）")
-            showToast("已导入「\(app.name)」，未自动签名：请先在「证书」页设置默认描述文件")
+            showToast("已导入「\(app.name)」，请先在「设置 → 证书管理」中选择默认描述文件")
             return false
         }
         // 已入队/正在签名的跳过（防重复入队）。注意：同 bundleID 重导入会生成
@@ -1536,7 +1544,7 @@ final class AppState: ObservableObject {
 
     /// 单个证书相关文件（p12/pfx/mobileprovision）的外部导入反馈：
     /// - p12/pfx：尝试常见密码 "1" 直接导入（与 zip 证书包路径一致）；成功给 toast，
-    ///   失败提示用户去证书页手动输入密码导入，并切到证书 Tab。
+    ///   失败时展开设置中的证书管理，提示用户手动输入密码导入。
     /// - mobileprovision：无需密码，直接导入描述文件；成功/失败均给 toast 反馈。
     /// 注：CertificateManager / ProvisioningManager 在各自内部持有安全作用域，
     /// 这里无需再 startAccessing。
@@ -1549,12 +1557,12 @@ final class AppState: ObservableObject {
                     switch result {
                     case .success(let cert):
                         self.addCertificate(cert)
-                        self.showToast("已导入证书文件，请到证书页查看")
+                        self.showToast("证书已导入，可在「设置 → 证书管理」中查看")
                         // 分享投递（Inbox）结算：成功才删源文件
                         onSettled?(true)
                     case .failure(let error):
-                        self.showToast("请在证书页手动导入该文件")
-                        self.selectedTab = 3
+                        self.showToast("请在「证书管理」中手动导入该文件")
+                        self.openCertificateSettings()
                         Logger.warning("证书文件自动导入失败（保留源文件待重试）: \(error.localizedDescription)")
                         // 失败保留源文件待限次重试（Result 无 isSuccess，分支内给出）
                         onSettled?(false)
@@ -1577,13 +1585,13 @@ final class AppState: ObservableObject {
                         } else {
                             self.addProfile(profile)
                         }
-                        self.showToast("已导入描述文件，请到证书页查看")
+                        self.showToast("描述文件已导入，可在「设置 → 证书管理」中查看")
                         onSettled?(true)
                     }
                 } catch {
                     DispatchQueue.main.async {
-                        self.showToast("描述文件导入失败，请在证书页手动导入该文件")
-                        self.selectedTab = 3
+                        self.showToast("描述文件导入失败，请在「证书管理」中手动导入")
+                        self.openCertificateSettings()
                         onSettled?(false)
                     }
                 }
@@ -1680,7 +1688,7 @@ final class AppState: ObservableObject {
                                         // 清扫按 24h 时限回收，明文滞留窗口有界。
                                         Logger.warning("zip 证书包证书需手动导入: \(error.localizedDescription)")
                                         self.cleanupManagedCertBundle(importer: importer, moved: moved, extractDir: extractDir, keepP12: true)
-                                        self.showToast("证书导入失败（密码可能不是常见密码）：\(error.localizedDescription)。证书副本已保留在 文件 App → IPA GaN → Certificates，可到证书页用正确密码重新导入")
+                                        self.showToast("证书导入失败（密码可能不是常见密码）：\(error.localizedDescription)。证书副本已保留在 文件 App → IPA GaN → Certificates，可到「设置 → 证书管理」用正确密码重新导入")
                                     }
                                 }
                             }
