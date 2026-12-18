@@ -334,6 +334,19 @@ private struct WebView: UIViewRepresentable {
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
         webView.allowsBackForwardNavigationGestures = true
+        context.coordinator.attach(webView: webView)
+
+        #if targetEnvironment(simulator)
+        // UI 测试仍使用 WKWebView，单独加载测试端传入的离线文档。控件查询不遍历
+        // 网页的跨进程辅助功能树，避免外网页面或 WebKit 快照超时干扰原生控件检查。
+        if let html = ProcessInfo.processInfo.environment["IPA_GAN_TEST_DOCUMENT"],
+           let sample = URL(string: "https://example.invalid/guide") {
+            webView.accessibilityElementsHidden = true
+            context.coordinator.currentURL = sample
+            webView.loadHTMLString(html, baseURL: sample)
+            return webView
+        }
+        #endif
 
         // 初始页：外部传入的 URL，无传入时回落默认主页（与 urlString 的初始值一致）
         if let url = initialURL ?? URL(string: "https://github.com") {
@@ -341,7 +354,6 @@ private struct WebView: UIViewRepresentable {
             webView.load(URLRequest(url: url))
         }
 
-        context.coordinator.attach(webView: webView)
         return webView
     }
 

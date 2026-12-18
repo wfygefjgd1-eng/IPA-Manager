@@ -5,6 +5,20 @@ final class AppNavigationTests: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments += ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launchEnvironment["IPA_GAN_TEST_DOCUMENT"] = """
+        <!doctype html><html lang="zh"><meta charset="UTF-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <style>
+        :root { color-scheme: light dark; font: 17px/1.6 -apple-system,sans-serif }
+        body { margin: 0 auto; padding: 32px 26px; max-width: 36rem }
+        small { color: #1672d4; font-weight: 600 } h1 { font-size: 29px; margin: 12px 0 }
+        p { margin: 0; opacity: 0.75 } @media(prefers-color-scheme:dark){small{color:#68afff}}
+        </style>
+        <body><small>IPA GaN · 本地示例网页</small>
+        <h1>下载与导入</h1>
+        <p>打开 IPA 或 ZIP 链接即可开始下载。已存到「文件」的安装包也能直接从首页导入。</p>
+        </body></html>
+        """
         app.launch()
         XCTAssertTrue(app.navigationBars["IPA GaN"].waitForExistence(timeout: 20), "Home title")
         return app
@@ -101,11 +115,14 @@ final class AppNavigationTests: XCTestCase {
             capture("DownloadsScrolled")
         }
         browser.tap()
-        let close = app.buttons["browser.close"]
-        let save = app.buttons["browser.addBookmark"]
-        XCTAssertTrue(close.waitForExistence(timeout: 20))
+        let close = app.buttons["browser.close"].firstMatch
+        let save = app.buttons["browser.addBookmark"].firstMatch
+        XCTAssertTrue(close.waitForExistence(timeout: 30))
         XCTAssertTrue(close.isHittable && save.isHittable)
-        XCTAssertTrue(app.textFields["browser.address"].exists)
+        let address = app.textFields["browser.address"].firstMatch
+        let loaded = expectation(for: NSPredicate(format: "value == %@", "example.invalid"),
+                                 evaluatedWith: address)
+        wait(for: [loaded], timeout: 60)
         capture("Browser")
         let closeFrame = close.frame
         let saveFrame = save.frame
@@ -177,8 +194,8 @@ final class AppNavigationTests: XCTestCase {
         let bookmarks = app.navigationBars["书签"]
         XCTAssertTrue(bookmarks.waitForExistence(timeout: 5))
         app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "GitHub")).firstMatch.tap()
-        let close = app.buttons["browser.close"]
-        XCTAssertTrue(close.waitForExistence(timeout: 15))
+        let close = app.buttons["browser.close"].firstMatch
+        XCTAssertTrue(close.waitForExistence(timeout: 30))
         close.tap()
         app.buttons["downloads.bookmarks"].tap()
         XCTAssertTrue(bookmarks.waitForExistence(timeout: 5))
