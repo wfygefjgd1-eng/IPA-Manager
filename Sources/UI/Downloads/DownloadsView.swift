@@ -168,20 +168,19 @@ struct DownloadsView: View {
                     .truncationMode(.middle)
 
                 if task.status == .downloading || task.status == .paused || task.status == .waiting {
-                    VStack(alignment: .leading, spacing: 4) {
+                    // 百分比与进度条共用一行，容量独占下一行，大字体下可自然换行。
+                    HStack(spacing: 8) {
                         progressCapsule(value: task.progress, tint: statusColor(task.status))
-                        HStack(spacing: 6) {
-                            Text(sizeSummary(for: task))
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                            Spacer()
-                            Text(String(format: "%.0f%%", task.progress * 100))
-                                .font(.caption.monospacedDigit())
-                                .foregroundColor(.secondary)
-                        }
+                        Text(String(format: "%.0f%%", task.progress * 100))
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .fixedSize()
                     }
+                    Text(sizeSummary(for: task))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("downloads.size")
                 } else if task.status == .completed {
                     Text("点击进入签名")
                         .font(.caption)
@@ -200,8 +199,7 @@ struct DownloadsView: View {
                     }
                 }
             }
-
-            Spacer(minLength: 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
 
             if task.status == .downloading || task.status == .paused {
                 Button {

@@ -74,7 +74,7 @@ struct BrowserHistoryView: View {
                     } else if calendar.isDateInYesterday(day) {
                         Text("昨天")
                     } else {
-                        Text(day, format: .dateTime.year().month().day())
+                        Text(day.formatted(.dateTime.year().month().day().locale(Locale(identifier: "zh_CN"))))
                     }
                 }
             }

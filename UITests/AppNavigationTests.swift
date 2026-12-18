@@ -50,6 +50,9 @@ final class AppNavigationTests: XCTestCase {
                 XCTAssertTrue(app.buttons["downloads.browser"].isHittable)
                 if populated {
                     XCTAssertTrue(app.buttons["继续下载"].firstMatch.waitForExistence(timeout: 8))
+                    let size = app.staticTexts["downloads.size"].firstMatch
+                    XCTAssertTrue(size.waitForExistence(timeout: 5) && size.label.contains("/"))
+                    XCTAssertGreaterThan(size.frame.minX, app.buttons["downloads.history"].frame.maxX)
                 } else {
                     XCTAssertTrue(app.staticTexts["下载任务为空"].waitForExistence(timeout: 5))
                 }
@@ -76,10 +79,12 @@ final class AppNavigationTests: XCTestCase {
 
     private func checkCertificates(_ app: XCUIApplication, hasValid: Bool) {
         let disclosure = app.buttons["settings.certificates"]
-        if !disclosure.isHittable { app.swipeUp() }
+        // 底部一行的命中区域可能只露出几像素，截图前滚动到完整显示。
+        if hasValid || !disclosure.isHittable { app.swipeUp() }
         XCTAssertTrue(disclosure.isHittable)
         XCTAssertEqual(disclosure.value as? String, hasValid ? "已收起" : "已展开")
         if hasValid {
+            XCTAssertLessThanOrEqual(disclosure.frame.maxY, app.tabBars.firstMatch.frame.minY + 1)
             capture("Collapsed")
             disclosure.tap()
         } else {
