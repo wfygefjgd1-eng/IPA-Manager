@@ -23,7 +23,7 @@ if [[ "${!#}" == test ]]; then
     testCertificateExpansionAtExpiry testCertificateRenewalAndUnknownExpiry testBookmarkPersistence \
     testLegacy220Bookmarks testBrowserHistoryVisitsAndSearch testBrowserHistoryLimitsAndClearing \
     testDelayedHistoryTitle testSavePresetToPersonalBookmarksAfter221Upgrade \
-    testBookmarkFailurePreservesSavedData testSaveBuiltInBookmarkAndRelaunch; do
+    testBookmarkFailurePreservesSavedData testSaveBuiltInBookmarkAndRelaunch testManualBookmarkFromPlus; do
     grep -E "Test Case .*${case_name}.* passed" "$log" >/dev/null || {
       echo "::error::Missing successful regression test $case_name"
       exit 1

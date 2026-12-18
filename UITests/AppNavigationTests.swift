@@ -153,6 +153,9 @@ final class AppNavigationTests: XCTestCase {
         }
         save.tap()
         XCTAssertEqual(save.value as? String, "已收藏")
+        // 按钮状态可能先于提示动画更新。等文字可见后再截屏，不能只验证勾号。
+        checkBookmarkNotice(in: app, message: "已添加到我的书签")
+        XCTAssertTrue(app.buttons["browser.viewBookmarks"].firstMatch.isHittable)
         capture("Bookmarked")
         close.tap()
         XCTAssertTrue(browser.waitForExistence(timeout: 10))
@@ -192,6 +195,41 @@ final class AppNavigationTests: XCTestCase {
         XCTAssertFalse(close.exists)
     }
 
+    private func checkBookmarkNotice(in app: XCUIApplication, message: String) {
+        let notice = app.staticTexts.matching(NSPredicate(
+            format: "identifier == %@ AND label == %@", "browser.notice", message
+        )).firstMatch
+        XCTAssertTrue(notice.waitForExistence(timeout: 5), "缺少提示「\(message)」")
+    }
+
+    func testManualBookmarkFromPlus() {
+        let app = launchApp()
+        app.tabBars.firstMatch.buttons["下载"].tap()
+        let bookmarks = app.buttons["downloads.bookmarks"]
+        bookmarks.tap()
+        let add = app.buttons["bookmarks.add"]
+        XCTAssertTrue(add.waitForExistence(timeout: 10))
+        add.tap()
+        let dialog = app.alerts["添加书签"]
+        let address = dialog.textFields.firstMatch
+        XCTAssertTrue(address.waitForExistence(timeout: 10))
+        address.tap()
+        address.typeText("example.invalid/manual")
+        dialog.buttons["添加"].tap()
+
+        let saved = app.buttons.matching(NSPredicate(
+            format: "identifier == %@ AND label ENDSWITH %@", "bookmarks.personal", "https://example.invalid/manual"
+        ))
+        XCTAssertTrue(saved.firstMatch.waitForExistence(timeout: 10))
+        XCTAssertEqual(saved.count, 1)
+        app.navigationBars["书签"].buttons["关闭"].tap()
+        XCTAssertTrue(bookmarks.waitForExistence(timeout: 10))
+        bookmarks.tap()
+        XCTAssertTrue(saved.firstMatch.waitForExistence(timeout: 10))
+        XCTAssertEqual(saved.count, 1)
+        app.navigationBars["书签"].buttons["关闭"].tap()
+    }
+
     func testSaveBuiltInBookmarkAndRelaunch() {
         let app = launchApp(title: "GitHub")
         let downloads = app.tabBars.firstMatch.buttons["下载"]
@@ -214,6 +252,7 @@ final class AppNavigationTests: XCTestCase {
         save.tap()
         XCTAssertEqual(save.value as? String, "已收藏")
         save.tap()
+        checkBookmarkNotice(in: app, message: "已在我的书签中")
         let review = app.buttons["browser.viewBookmarks"]
         XCTAssertTrue(review.waitForExistence(timeout: 5))
         review.tap()
