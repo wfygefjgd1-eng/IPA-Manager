@@ -1,14 +1,14 @@
 import XCTest
 
 final class AppNavigationTests: XCTestCase {
-    private func launchApp() -> XCUIApplication {
+    private func launchApp(title: String = "下载与导入 · IPA GaN") -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments += ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
         app.launchEnvironment["IPA_GAN_TEST_DOCUMENT"] = """
         <!doctype html><html lang="zh"><meta charset="UTF-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
-        <title>下载与导入 · IPA GaN</title>
+        <title>\(title)</title>
         <style>
         :root { color-scheme: light dark; font: 17px/1.6 -apple-system,sans-serif }
         body { margin: 0 auto; padding: 32px 26px; max-width: 36rem }
@@ -52,7 +52,11 @@ final class AppNavigationTests: XCTestCase {
                     XCTAssertTrue(app.buttons["继续下载"].firstMatch.waitForExistence(timeout: 8))
                     let size = app.staticTexts["downloads.size"].firstMatch
                     XCTAssertTrue(size.waitForExistence(timeout: 5) && size.label.contains("/"))
-                    XCTAssertGreaterThan(size.frame.minX, app.buttons["downloads.history"].frame.maxX)
+                    // 只在任务自身的文件图标后留间距，不能再为悬浮栏整列缩进。
+                    let edge = app.buttons["downloads.history"].frame.maxX
+                    print("Download size frame: \(size.frame), screen: \(app.frame)")
+                    XCTAssertGreaterThan(size.frame.minX, edge)
+                    XCTAssertLessThan(size.frame.minX - edge, 42)
                 } else {
                     XCTAssertTrue(app.staticTexts["下载任务为空"].waitForExistence(timeout: 5))
                 }
@@ -136,6 +140,7 @@ final class AppNavigationTests: XCTestCase {
         let loaded = expectation(for: NSPredicate(format: "value == %@", "example.invalid"),
                                  evaluatedWith: address)
         wait(for: [loaded], timeout: 60)
+        XCTAssertTrue(app.buttons["重新加载"].waitForExistence(timeout: 30))
         capture("Browser")
         let closeFrame = close.frame
         let saveFrame = save.frame
@@ -152,6 +157,13 @@ final class AppNavigationTests: XCTestCase {
         close.tap()
         XCTAssertTrue(browser.waitForExistence(timeout: 10))
         XCTAssertTrue(bookmarks.isHittable)
+        bookmarks.tap()
+        let saved = app.buttons["bookmarks.personal"].firstMatch
+        XCTAssertTrue(saved.waitForExistence(timeout: 10))
+        XCTAssertTrue(saved.label.contains("example.invalid/guide"), saved.label)
+        capture("Bookmarks")
+        app.navigationBars["书签"].buttons["关闭"].tap()
+        XCTAssertTrue(history.waitForExistence(timeout: 10))
         history.tap()
         let visit = app.buttons["history.visit"].firstMatch
         XCTAssertTrue(visit.waitForExistence(timeout: 10))
@@ -178,6 +190,48 @@ final class AppNavigationTests: XCTestCase {
         app.navigationBars["历史记录"].buttons["关闭"].tap()
         XCTAssertTrue(history.waitForExistence(timeout: 10))
         XCTAssertFalse(close.exists)
+    }
+
+    func testSaveBuiltInBookmarkAndRelaunch() {
+        let app = launchApp(title: "GitHub")
+        let downloads = app.tabBars.firstMatch.buttons["下载"]
+        let bookmarks = app.buttons["downloads.bookmarks"]
+        let personal = app.buttons.matching(NSPredicate(
+            format: "identifier == %@ AND label CONTAINS %@", "bookmarks.personal", "https://github.com"
+        ))
+        downloads.tap()
+        bookmarks.tap()
+        let preset = app.buttons["bookmarks.preset"].firstMatch
+        XCTAssertTrue(preset.waitForExistence(timeout: 10))
+        XCTAssertTrue(preset.label.hasSuffix("https://github.com"), preset.label)
+        preset.tap()
+        let save = app.buttons["browser.addBookmark"].firstMatch
+        XCTAssertTrue(save.waitForExistence(timeout: 30))
+        XCTAssertTrue(app.buttons["重新加载"].waitForExistence(timeout: 30))
+        XCTAssertNotEqual(save.value as? String, "已收藏")
+        save.tap()
+        XCTAssertEqual(save.value as? String, "已收藏")
+        save.tap()
+        let review = app.buttons["browser.viewBookmarks"]
+        XCTAssertTrue(review.waitForExistence(timeout: 5))
+        review.tap()
+        XCTAssertTrue(personal.firstMatch.waitForExistence(timeout: 10))
+        XCTAssertEqual(personal.count, 1)
+        app.navigationBars["书签"].buttons["关闭"].tap()
+        app.buttons["browser.close"].tap()
+        XCTAssertTrue(bookmarks.waitForExistence(timeout: 10))
+
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(downloads.waitForExistence(timeout: 20))
+        downloads.tap()
+        bookmarks.tap()
+        XCTAssertTrue(personal.firstMatch.waitForExistence(timeout: 10))
+        XCTAssertEqual(personal.count, 1)
+        personal.firstMatch.tap()
+        XCTAssertTrue(save.waitForExistence(timeout: 30))
+        XCTAssertEqual(save.value as? String, "已收藏")
+        app.buttons["browser.close"].tap()
     }
 
     private func checkLibrary(_ app: XCUIApplication) {

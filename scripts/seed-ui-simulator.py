@@ -28,6 +28,10 @@ def seed(container):
         "totalBytes": 50 * 1024 * 1024, "receivedBytes": (i * 7 % 49 + 1) * 1024 * 1024,
         "createdAt": now - i, "status": "paused",
     } for i in range(1, 25)]).encode()
+    values["saved_bookmarks"] = json.dumps([{
+        "id": str(uuid.uuid4()), "url": "https://docs.example.invalid/help",
+        "title": "使用指南", "icon": "bookmark.fill", "isPreset": False,
+    }]).encode()
     values["browser_history_v1"] = json.dumps([{
         "id": str(uuid.uuid4()), "url": f"https://{host}/guide",
         "title": title, "visitedAt": now - age,

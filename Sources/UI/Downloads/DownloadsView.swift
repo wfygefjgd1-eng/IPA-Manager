@@ -29,9 +29,8 @@ struct DownloadsView: View {
                     LibraryEmptyState(
                         symbol: "arrow.down.circle.fill",
                         title: "下载任务为空",
-                        message: "用左侧的浏览器或书签打开 IPA 或 ZIP 链接，即可开始下载。"
+                        message: "打开浏览器或书签，\n点按 IPA 或 ZIP 链接即可下载。"
                     )
-                    .padding(.leading, BrowserEdgeActions.contentInset)
                     .scrollableWhenNeeded()
                 } else {
                     List {
@@ -53,8 +52,6 @@ struct DownloadsView: View {
                         }
                     }
                     .listStyle(.insetGrouped)
-                    // 为左侧悬浮按钮预留独立空间，不随滚动或下载进度变化。
-                    .padding(.leading, BrowserEdgeActions.contentInset - 16)
                     .safeAreaInset(edge: .bottom, spacing: 0) {
                         floatingActionBar
                     }
@@ -104,6 +101,7 @@ struct DownloadsView: View {
             }
         }
         .overlay(alignment: .leading) {
+            // 左侧悬浮按钮叠在任务上，不参与空状态或列表宽度的计算。
             BrowserEdgeActions(page: .downloads(history: { openList(.history) }),
                                upper: openBrowser, lower: { openList(.bookmarks) })
         }

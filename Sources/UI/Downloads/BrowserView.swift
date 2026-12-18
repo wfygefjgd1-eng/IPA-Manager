@@ -1,6 +1,11 @@
 import SwiftUI
 import WebKit
 
+/// 点击书签时读取 WebKit 正在显示的地址，避免依赖上一次 didFinish 的快照。
+private final class BrowserPage {
+    weak var webView: WKWebView?
+}
+
 struct BrowserView: View {
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var appState: AppState
@@ -12,9 +17,11 @@ struct BrowserView: View {
     @State private var canGoBack = false
     @State private var canGoForward = false
     @State private var showBookmarks = false
-    @State private var lastSavedAddress: String?
+    @ObservedObject private var bookmarks = BookmarkStore.shared
+    @State private var page = BrowserPage()
     @State private var showToast = false
     @State private var toastMessage = ""
+    @State private var canReviewBookmark = false
     /// 当前 toast 的自动隐藏任务：新 toast 先取消旧的，避免前一条的计时器
     /// 提前把新 toast 藏掉（裸 asyncAfter 互不取消的互踩问题）
     @State private var toastWorkItem: DispatchWorkItem?
@@ -32,6 +39,7 @@ struct BrowserView: View {
         VStack(spacing: 0) {
             WebView(
                 initialURL: initialURL,
+                page: page,
                 isLoading: $isLoading,
                 hasPageContent: $hasPageContent,
                 canGoBack: $canGoBack,
@@ -68,17 +76,34 @@ struct BrowserView: View {
             }
             .overlay(alignment: .bottom) {
                 if showToast {
-                    Text(toastMessage)
-                        .font(.footnote.weight(.medium))
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 18)
-                        .padding(.vertical, 12)
-                        .background(.thickMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                        .shadow(color: .black.opacity(0.12), radius: 7, y: 3)
-                        .padding(16)
-                        .allowsHitTesting(false)
-                        .accessibilityIdentifier("browser.notice")
-                        .transition(.opacity)
+                    HStack(spacing: 10) {
+                        if canReviewBookmark {
+                            Image(systemName: "checkmark.circle.fill")
+                                .foregroundStyle(.green)
+                                .accessibilityHidden(true)
+                        }
+                        Text(toastMessage)
+                            .font(.subheadline.weight(.medium))
+                            .multilineTextAlignment(.center)
+                            .accessibilityIdentifier("browser.notice")
+                        if canReviewBookmark {
+                            Button("查看") {
+                                toastWorkItem?.cancel()
+                                showToast = false
+                                showBookmarks = true
+                            }
+                            .font(.subheadline.weight(.semibold))
+                            .frame(minWidth: 44, minHeight: 44)
+                            .accessibilityIdentifier("browser.viewBookmarks")
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, canReviewBookmark ? 4 : 12)
+                    .background(.thickMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .shadow(color: .black.opacity(0.14), radius: 7, y: 3)
+                    .padding(16)
+                    .allowsHitTesting(canReviewBookmark)
+                    .transition(.opacity)
                 }
             }
             addressBar
@@ -86,15 +111,10 @@ struct BrowserView: View {
         .background(Color(.systemGroupedBackground))
         .overlay(alignment: .leading) {
             BrowserEdgeActions(page: .browser,
-                               bookmarked: lastSavedAddress == BookmarkItem.addressKey(urlString),
+                               bookmarked: bookmarks.contains(urlString),
                                upper: { dismiss() }, lower: addCurrentPageToBookmarks)
         }
-        .sheet(isPresented: $showBookmarks, onDismiss: {
-            if let address = lastSavedAddress,
-               !BookmarkStore.shared.load().contains(where: { $0.addressKey == address }) {
-                lastSavedAddress = nil
-            }
-        }) {
+        .sheet(isPresented: $showBookmarks) {
             BookmarkView { url in
                 showBookmarks = false
                 navigate(to: url.absoluteString)
@@ -219,8 +239,9 @@ struct BrowserView: View {
 
     /// 统一的 toast 展示：新 toast 取消上一个的隐藏计时器（避免互踩——
     /// 裸 asyncAfter 互不取消时，前一条的 3s 计时器会提前把新 toast 藏掉）。
-    private func showToastMessage(_ message: String, duration: TimeInterval) {
+    private func showToastMessage(_ message: String, duration: TimeInterval, reviewBookmark: Bool = false) {
         toastMessage = message
+        canReviewBookmark = reviewBookmark
         showToast = true
         toastWorkItem?.cancel()
         let work = DispatchWorkItem {
@@ -293,9 +314,12 @@ struct BrowserView: View {
     }
 
     private func addCurrentPageToBookmarks() {
-        let ok = BookmarkStore.shared.addCurrentPage(urlString)
-        if ok { lastSavedAddress = BookmarkItem.addressKey(urlString) }
-        showToastMessage(ok ? "已收藏" : "当前页面无法收藏", duration: 2)
+        let address = page.webView?.url?.absoluteString ?? urlString
+        let result = bookmarks.add(address, title: page.webView?.title)
+        if result.isSaved { urlString = address }
+        UINotificationFeedbackGenerator().notificationOccurred(result.isSaved ? .success : .error)
+        UIAccessibility.post(notification: .announcement, argument: result.message)
+        showToastMessage(result.message, duration: 5, reviewBookmark: result.isSaved)
     }
 }
 
@@ -316,6 +340,7 @@ private struct WebView: UIViewRepresentable {
     /// 不再持有 urlString 绑定——绑定会让地址栏每次键入都触发 updateUIView
     /// 里的真实导航（历史缺陷）。
     let initialURL: URL?
+    let page: BrowserPage
     @Binding var isLoading: Bool
     @Binding var hasPageContent: Bool
     @Binding var canGoBack: Bool
@@ -331,6 +356,7 @@ private struct WebView: UIViewRepresentable {
         configuration.websiteDataStore = .default()
 
         let webView = WKWebView(frame: .zero, configuration: configuration)
+        page.webView = webView
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
         webView.allowsBackForwardNavigationGestures = true
@@ -371,6 +397,7 @@ private struct WebView: UIViewRepresentable {
         weak var webView: WKWebView?
         var currentURL: URL?
         private var historyTitleObservation: NSKeyValueObservation?
+        private var addressObservation: NSKeyValueObservation?
 
         /// block 版 NotificationCenter 观察者 token，deinit 时统一移除，避免悬垂指针
         private var notificationTokens: [NSObjectProtocol] = []
@@ -389,6 +416,14 @@ private struct WebView: UIViewRepresentable {
         /// 绑定 webView 并注册通知（幂等，重复调用不会重复注册）
         func attach(webView: WKWebView) {
             self.webView = webView
+            // 单页网站用 pushState 或锚点更改地址时不一定触发 didFinish。
+            addressObservation = webView.observe(\.url) { [weak self] _, _ in
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, let webView = self.webView, !webView.isLoading,
+                          let url = webView.url else { return }
+                    self.parent.onURLChanged(url.absoluteString)
+                }
+            }
             subscribeActions()
         }
 
@@ -488,6 +523,7 @@ private struct WebView: UIViewRepresentable {
 
         func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
             historyTitleObservation = nil
+            if let url = webView.url { parent.onURLChanged(url.absoluteString) }
             // 一旦有页面开始呈现就移除首屏提示，后续网页内跳转保留原有内容。
             parent.hasPageContent = true
         }

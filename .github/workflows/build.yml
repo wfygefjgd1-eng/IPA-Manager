@@ -150,7 +150,7 @@ jobs:
       - name: Confirm both appearances and the populated library were exercised
         run: |
           for suite in PackageTests DarkTests; do
-            for page in Home Library Downloads Browser Bookmarked History Certificates Settings; do
+            for page in Home Library Downloads Browser Bookmarked Bookmarks History Certificates Settings; do
               test -s "build/previews/$suite/$page.png"
             done
           done

@@ -30,35 +30,81 @@ final class InterfaceTests: XCTestCase {
         XCTAssertTrue(CertificateAvailability([old], at: date).needsAttention)
     }
 
-    func testBookmarkPersistence() {
-        let defaults = UserDefaults.standard
-        let before = defaults.object(forKey: "saved_bookmarks")
-        defer { defaults.set(before, forKey: "saved_bookmarks") }
-        let url = "https://example.invalid/sample/\(UUID().uuidString)"
-        let store = BookmarkStore.shared
-        XCTAssertTrue(store.addCurrentPage(url))
-        XCTAssertTrue(store.addCurrentPage(url))
-        XCTAssertEqual(store.load().filter { $0.url == url }.count, 1)
-        XCTAssertEqual(store.load().filter(\.isPreset), BookmarkItem.githubPresets)
+    @MainActor
+    func testBookmarkPersistence() async throws {
+        let suite = "BookmarkTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let url = "https://example.invalid/sample/\(UUID().uuidString)?page=2#notes"
+        let store = BookmarkStore(defaults: defaults)
+        XCTAssertEqual(store.add(url, title: "指南"), .added)
+        XCTAssertEqual(store.add(url), .alreadySaved)
+        XCTAssertEqual(store.personal.map(\.url), [url])
+        XCTAssertEqual(store.personal.first?.title, "指南")
+        XCTAssertEqual(store.presets, BookmarkItem.githubPresets)
+        XCTAssertEqual(BookmarkStore(defaults: defaults).personal, store.personal)
     }
 
-    func testLegacy220Bookmarks() throws {
-        let defaults = UserDefaults.standard
+    @MainActor
+    func testLegacy220Bookmarks() async throws {
+        let suite = "BookmarkTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
         let key = "saved_bookmarks"
-        let before = defaults.object(forKey: key)
-        defer { defaults.set(before, forKey: key) }
         let legacy = BookmarkItem(title: "GitHub", url: "https://github.com", icon: "globe")
         let personal = BookmarkItem(title: "我的项目", url: "https://github.com/example/project", icon: "bookmark")
         let query = BookmarkItem(title: "查询", url: "https://github.com/?q=ios#top", icon: "bookmark")
-        try defaults.set(JSONEncoder().encode([legacy, personal, legacy, query]), forKey: key)
-        let store = BookmarkStore.shared
-        let expected = BookmarkItem.githubPresets + [personal, query]
-        XCTAssertEqual(store.load(), expected)
-        XCTAssertTrue(store.addCurrentPage("https://github.com/"))
-        store.save(store.load())
-        XCTAssertEqual(store.load(), expected)
+        let explicit = BookmarkItem(title: "GitHub", url: "https://github.com/", icon: "bookmark.fill")
+        try defaults.set(JSONEncoder().encode([legacy, personal, legacy, query, explicit]), forKey: key)
+        let store = BookmarkStore(defaults: defaults)
+        XCTAssertEqual(store.personal, [personal, query, explicit])
+        XCTAssertEqual(store.add("https://github.com"), .alreadySaved)
+        XCTAssertTrue(store.remove(ids: [explicit.id]))
+        XCTAssertEqual(store.presets, BookmarkItem.githubPresets)
         let data = try XCTUnwrap(defaults.data(forKey: key))
         XCTAssertEqual(try JSONDecoder().decode([BookmarkItem].self, from: data), [personal, query])
+    }
+
+    @MainActor
+    func testSavePresetToPersonalBookmarksAfter221Upgrade() async throws {
+        let suite = "BookmarkTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let personal = BookmarkItem(title: "原来的书签", url: "https://example.invalid/guide", icon: "bookmark.fill")
+        try defaults.set(JSONEncoder().encode([personal]), forKey: "saved_bookmarks")
+        let store = BookmarkStore(defaults: defaults)
+        XCTAssertFalse(store.contains("https://github.com/"))
+        for item in BookmarkItem.githubPresets {
+            XCTAssertEqual(store.add(item.url, title: item.title), .added)
+            XCTAssertTrue(store.contains(item.url))
+            XCTAssertEqual(store.add(item.url), .alreadySaved)
+        }
+        XCTAssertEqual(store.add("https://github.com/"), .alreadySaved)
+        XCTAssertTrue(store.presets.isEmpty)
+        let restored = BookmarkStore(defaults: defaults)
+        XCTAssertEqual(restored.personal.count, 3)
+        XCTAssertEqual(restored.personal.last, personal)
+        XCTAssertEqual(restored.personal, store.personal)
+        XCTAssertTrue(restored.remove(ids: Set(restored.personal.prefix(2).map(\.id))))
+        XCTAssertEqual(restored.presets, BookmarkItem.githubPresets)
+        XCTAssertFalse(restored.contains("https://github.com"))
+        XCTAssertEqual(BookmarkStore(defaults: defaults).personal, [personal])
+    }
+
+    @MainActor
+    func testBookmarkFailurePreservesSavedData() async throws {
+        let suite = "BookmarkTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let unreadable = Data("unknown schema".utf8)
+        defaults.set(unreadable, forKey: "saved_bookmarks")
+        let store = BookmarkStore(defaults: defaults)
+        for address in ["", "https://", "file:///tmp/a", "about:blank", "javascript:void(0)"] {
+            XCTAssertEqual(store.add(address), .invalidURL)
+        }
+        XCTAssertEqual(store.add("https://example.invalid"), .saveFailed)
+        XCTAssertEqual(defaults.data(forKey: "saved_bookmarks"), unreadable)
+        XCTAssertTrue(store.personal.isEmpty)
     }
 
     @MainActor

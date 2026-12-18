@@ -63,6 +63,7 @@ struct BrowserEdgeActions: View {
                 .foregroundStyle(downloadTint)
                 .frame(width: Self.diameter, height: Self.diameter)
                 .background(Color(.secondarySystemGroupedBackground).opacity(0.65), in: Circle())
+                .background(.regularMaterial, in: Circle())
                 .overlay { Circle().strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.06)) }
                 .shadow(color: .black.opacity(0.04), radius: 3, y: 1)
                 .contentShape(Circle())
