@@ -109,4 +109,26 @@ final class InterfaceTests: XCTestCase {
         XCTAssertEqual(defaults.string(forKey: "saved_bookmarks"), "bookmark")
         XCTAssertEqual(defaults.string(forKey: "stored_download_tasks"), "downloads")
     }
+
+    @MainActor
+    func testDelayedHistoryTitle() async throws {
+        let suite = "BrowserHistoryTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = BrowserHistoryStore(defaults: defaults)
+        let url = try XCTUnwrap(URL(string: "https://example.invalid/document"))
+        let date = Calendar.current.startOfDay(for: Date()).addingTimeInterval(3600)
+        let original = try XCTUnwrap(store.record(url: url, title: nil, at: date))
+        store.updateTitle("  使用指南\n", for: original)
+        store.updateTitle("   ", for: original)
+        XCTAssertEqual(store.visits.map(\.title), ["使用指南"])
+        XCTAssertEqual(store.visits.first?.visitedAt, date)
+        XCTAssertEqual(BrowserHistoryStore(defaults: defaults).visits, store.visits)
+        let refreshed = try XCTUnwrap(store.record(url: url, title: "新标题", at: date.addingTimeInterval(5)))
+        store.updateTitle("过期的标题", for: original)
+        XCTAssertEqual(store.visits.map(\.title), ["新标题"])
+        store.clear()
+        store.updateTitle("清空后的回调", for: refreshed)
+        XCTAssertTrue(BrowserHistoryStore(defaults: defaults).visits.isEmpty)
+    }
 }

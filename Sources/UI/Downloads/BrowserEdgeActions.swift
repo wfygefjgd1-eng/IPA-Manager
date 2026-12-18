@@ -28,7 +28,7 @@ struct BrowserEdgeActions: View {
             case .downloads(let history):
                 downloadButton("safari", "浏览器", "downloads.browser", action: upper)
                 downloadButton("bookmark", "书签", "downloads.bookmarks", action: lower)
-                downloadButton("clock.arrow.circlepath", "历史记录", "downloads.history", action: history)
+                downloadButton("clock", "历史记录", "downloads.history", action: history)
             case .browser:
                 closeButton
                 bookmarkButton

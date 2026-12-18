@@ -370,6 +370,7 @@ private struct WebView: UIViewRepresentable {
         var parent: WebView
         weak var webView: WKWebView?
         var currentURL: URL?
+        private var historyTitleObservation: NSKeyValueObservation?
 
         /// block 版 NotificationCenter 观察者 token，deinit 时统一移除，避免悬垂指针
         private var notificationTokens: [NSObjectProtocol] = []
@@ -486,16 +487,37 @@ private struct WebView: UIViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+            historyTitleObservation = nil
             // 一旦有页面开始呈现就移除首屏提示，后续网页内跳转保留原有内容。
             parent.hasPageContent = true
+        }
+
+        @MainActor
+        private func recordHistory(in webView: WKWebView) {
+            guard let url = webView.url,
+                  let id = BrowserHistoryStore.shared.record(url: url, title: webView.title) else { return }
+
+            // WebKit 的标题通知可能晚于 didFinish，动态网页也会在首屏呈现后更新标题。
+            historyTitleObservation = webView.observe(\.title) { view, _ in
+                DispatchQueue.main.async { [weak view] in
+                    guard let view, view.url == url, !view.isLoading else { return }
+                    BrowserHistoryStore.shared.updateTitle(view.title, for: id)
+                }
+            }
+            // 在没有标题时只读一次主文档。已有标题时无需跨进程查询。
+            let title = webView.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if title.isEmpty || title == url.host || title == url.absoluteString {
+                webView.evaluateJavaScript("document.title") { [weak webView] result, _ in
+                    guard let webView, webView.url == url else { return }
+                    BrowserHistoryStore.shared.updateTitle(result as? String, for: id)
+                }
+            }
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             currentURL = webView.url
             // 只在主页面成功加载后记录最终地址。输入草稿、加载失败和拦截的下载不写入。
-            if let url = webView.url {
-                BrowserHistoryStore.shared.record(url: url, title: webView.title)
-            }
+            recordHistory(in: webView)
             DispatchQueue.main.async {
                 self.parent.isLoading = false
                 self.parent.canGoBack = webView.canGoBack
