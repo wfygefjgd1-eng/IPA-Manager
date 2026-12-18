@@ -7,10 +7,12 @@ struct BrowserView: View {
     @State private var urlString: String
     @State private var addressDraft = ""
     @FocusState private var addressFocused: Bool
-    @State private var isLoading = false
+    @State private var isLoading = true
+    @State private var hasPageContent = false
     @State private var canGoBack = false
     @State private var canGoForward = false
     @State private var showBookmarks = false
+    @State private var lastSavedAddress: String?
     @State private var showToast = false
     @State private var toastMessage = ""
     /// 当前 toast 的自动隐藏任务：新 toast 先取消旧的，避免前一条的计时器
@@ -31,6 +33,7 @@ struct BrowserView: View {
             WebView(
                 initialURL: initialURL,
                 isLoading: $isLoading,
+                hasPageContent: $hasPageContent,
                 canGoBack: $canGoBack,
                 canGoForward: $canGoForward,
                 onDownloadDetected: startDownload,
@@ -42,6 +45,27 @@ struct BrowserView: View {
                     showToastMessage(message, duration: 3)
                 }
             )
+            .overlay {
+                if !hasPageContent {
+                    VStack(spacing: 12) {
+                        if isLoading {
+                            ProgressView().controlSize(.large).tint(.blue)
+                        }
+                        Text(URL(string: urlString)?.host ?? "网页")
+                            .font(.headline)
+                            .lineLimit(2)
+                            .truncationMode(.middle)
+                        Text(isLoading ? "正在打开网页…" : "点按下方的刷新按钮重试")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, BrowserEdgeActions.contentInset)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color(.systemGroupedBackground))
+                    .allowsHitTesting(false)
+                }
+            }
             .overlay(alignment: .bottom) {
                 if showToast {
                     Text(toastMessage)
@@ -61,9 +85,16 @@ struct BrowserView: View {
         }
         .background(Color(.systemGroupedBackground))
         .overlay(alignment: .leading) {
-            BrowserEdgeActions(page: .browser, upper: { dismiss() }, lower: addCurrentPageToBookmarks)
+            BrowserEdgeActions(page: .browser,
+                               bookmarked: lastSavedAddress == BookmarkItem.addressKey(urlString),
+                               upper: { dismiss() }, lower: addCurrentPageToBookmarks)
         }
-        .sheet(isPresented: $showBookmarks) {
+        .sheet(isPresented: $showBookmarks, onDismiss: {
+            if let address = lastSavedAddress,
+               !BookmarkStore.shared.load().contains(where: { $0.addressKey == address }) {
+                lastSavedAddress = nil
+            }
+        }) {
             BookmarkView { url in
                 showBookmarks = false
                 navigate(to: url.absoluteString)
@@ -263,7 +294,8 @@ struct BrowserView: View {
 
     private func addCurrentPageToBookmarks() {
         let ok = BookmarkStore.shared.addCurrentPage(urlString)
-        showToastMessage(ok ? "已添加到我的书签" : "当前页面无法收藏", duration: 2)
+        if ok { lastSavedAddress = BookmarkItem.addressKey(urlString) }
+        showToastMessage(ok ? "已收藏" : "当前页面无法收藏", duration: 2)
     }
 }
 
@@ -285,6 +317,7 @@ private struct WebView: UIViewRepresentable {
     /// 里的真实导航（历史缺陷）。
     let initialURL: URL?
     @Binding var isLoading: Bool
+    @Binding var hasPageContent: Bool
     @Binding var canGoBack: Bool
     @Binding var canGoForward: Bool
     var onDownloadDetected: (URL) -> Void
@@ -438,6 +471,11 @@ private struct WebView: UIViewRepresentable {
             DispatchQueue.main.async {
                 self.parent.isLoading = true
             }
+        }
+
+        func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+            // 一旦有页面开始呈现就移除首屏提示，后续网页内跳转保留原有内容。
+            parent.hasPageContent = true
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {

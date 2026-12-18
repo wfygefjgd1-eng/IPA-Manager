@@ -149,7 +149,9 @@ final class SigningWorkflowTests: XCTestCase {
         var created: DownloadTask?
         downloads.startDownload(urlString: url.absoluteString, referer: referer) { created = $0 }
         let id = try XCTUnwrap(created?.id)
-        defer { downloads.cancelDownload(id: id) }
+        defer {
+            if downloads.taskModels[id] != nil { downloads.cancelDownload(id: id) }
+        }
         downloads.pauseDownload(id: id)
         XCTAssertEqual(downloads.taskModels[id]?.status, .paused)
         downloads.resumeDownload(id: id)
@@ -159,5 +161,22 @@ final class SigningWorkflowTests: XCTestCase {
         XCTAssertEqual(task.referer, referer)
         XCTAssertEqual(task.progress, 1)
         XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: task.destinationPath)), expected)
+        // 落盘在独立串行队列上。必须先看到已完成记录，才能确定后面的空结果来自删除。
+        let store = UserDefaultsStore()
+        try await waitForDownload(id, in: store, status: .completed)
+        downloads.cancelDownload(id: id)
+        XCTAssertNil(downloads.taskModels[id])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: task.destinationPath))
+        try await waitForDownload(id, in: store, status: nil)
+    }
+
+    @MainActor
+    private func waitForDownload(_ id: UUID, in store: UserDefaultsStore,
+                                 status: DownloadTask.Status?) async throws {
+        for _ in 0..<100 {
+            if store.loadDownloadTasks().first(where: { $0.id == id })?.status == status { return }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTFail("下载任务持久化状态不匹配 \(String(describing: status))")
     }
 }

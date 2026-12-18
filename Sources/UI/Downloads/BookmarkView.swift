@@ -151,7 +151,7 @@ struct BookmarkView: View {
             icon: "bookmark.fill",
             isPreset: false
         )
-        if !bookmarks.contains(where: { $0.url == item.url }) {
+        if !bookmarks.contains(where: { $0.addressKey == item.addressKey }) {
             bookmarks.append(item)
             showAddedToast = true
             // 可取消计时：连续添加两个书签时，旧实现的第一个 1.5s 计时到点会把
@@ -185,9 +185,18 @@ struct BookmarkItem: Codable, Identifiable, Hashable {
     var icon: String
     var isPreset: Bool = false
 
+    var addressKey: String { Self.addressKey(url) }
+
+    /// WebKit 会为站点根地址补上斜杠。路径、查询参数和锚点仍按原值区分。
+    static func addressKey(_ url: String) -> String {
+        guard var parts = URLComponents(string: url), parts.percentEncodedPath == "/" else { return url }
+        parts.percentEncodedPath = ""
+        return parts.string ?? url
+    }
+
     static let githubPresets: [BookmarkItem] = [
-        BookmarkItem(title: "GitHub", url: "https://github.com", icon: "globe"),
-        BookmarkItem(title: "GitHub Releases", url: "https://github.com/releases", icon: "tag.fill")
+        BookmarkItem(title: "GitHub", url: "https://github.com", icon: "globe", isPreset: true),
+        BookmarkItem(title: "GitHub Releases", url: "https://github.com/releases", icon: "tag.fill", isPreset: true)
     ]
 }
 
@@ -195,6 +204,12 @@ final class BookmarkStore {
     static let shared = BookmarkStore()
 
     private let key = "saved_bookmarks"
+    private let presetKeys = Set(BookmarkItem.githubPresets.map(\.addressKey))
+
+    // 220 的内置项没有标记为预设，保存时可能混进个人书签。保留所有其他用户记录。
+    private func personalBookmarks(_ items: [BookmarkItem]) -> [BookmarkItem] {
+        items.filter { !$0.isPreset && !presetKeys.contains($0.addressKey) }
+    }
 
     func load() -> [BookmarkItem] {
         let presets = BookmarkItem.githubPresets
@@ -202,11 +217,11 @@ final class BookmarkStore {
               let saved = try? JSONDecoder().decode([BookmarkItem].self, from: data) else {
             return presets
         }
-        return presets + saved.filter { !$0.isPreset }
+        return presets + personalBookmarks(saved)
     }
 
     func save(_ items: [BookmarkItem]) {
-        let userItems = items.filter { !$0.isPreset }
+        let userItems = personalBookmarks(items)
         guard let data = try? JSONEncoder().encode(userItems) else { return }
         UserDefaults.standard.set(data, forKey: key)
     }
@@ -216,7 +231,8 @@ final class BookmarkStore {
     func addCurrentPage(_ urlString: String) -> Bool {
         guard let url = URL(string: urlString), url.scheme != nil else { return false }
         let all = load()
-        if all.contains(where: { $0.url == urlString }) { return true }
+        let address = BookmarkItem.addressKey(urlString)
+        if all.contains(where: { $0.addressKey == address }) { return true }
 
         var title = url.host ?? url.absoluteString
         let path = url.path

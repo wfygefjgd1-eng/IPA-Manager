@@ -90,8 +90,8 @@ final class AppNavigationTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(min(upper.height, lower.height), 50)
         XCTAssertGreaterThanOrEqual(lower.minY - upper.maxY, 14)
         XCTAssertLessThanOrEqual(upper.minX, 12)
-        XCTAssertGreaterThan(lower.minX, upper.minX)
-        XCTAssertEqual((upper.midY + lower.midY) / 2, app.frame.midY, accuracy: 24)
+        XCTAssertEqual(lower.midX, upper.midX, accuracy: 0.5)
+        XCTAssertEqual((upper.midY + lower.midY) / 2, app.frame.midY, accuracy: 2)
         if populated {
             app.swipeUp()
             let resume = app.buttons["继续下载"].firstMatch
@@ -107,14 +107,18 @@ final class AppNavigationTests: XCTestCase {
         XCTAssertTrue(close.isHittable && save.isHittable)
         XCTAssertTrue(app.textFields["browser.address"].exists)
         capture("Browser")
-        print("Edge actions: \(upper) \(lower), browser: \(close.frame) \(save.frame)")
-        for (original, current) in [(upper, close.frame), (lower, save.frame)] {
+        let closeFrame = close.frame
+        let saveFrame = save.frame
+        print("Edge actions: \(upper) \(lower), browser: \(closeFrame) \(saveFrame)")
+        XCTAssertEqual(closeFrame.midX, saveFrame.midX, accuracy: 0.5)
+        for (original, current) in [(upper, closeFrame), (lower, saveFrame)] {
             XCTAssertEqual(original.midY, current.midY, accuracy: 2)
-            XCTAssertEqual(original.midX, current.midX, accuracy: 2)
+            XCTAssertEqual(original.midX, current.midX, accuracy: 0.5)
             XCTAssertEqual(original.size, current.size)
         }
         save.tap()
-        XCTAssertTrue(app.staticTexts["browser.notice"].waitForExistence(timeout: 5))
+        XCTAssertEqual(save.value as? String, "已收藏")
+        capture("Bookmarked")
         close.tap()
         XCTAssertTrue(browser.waitForExistence(timeout: 10))
         XCTAssertTrue(bookmarks.isHittable)
