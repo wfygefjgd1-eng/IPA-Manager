@@ -60,4 +60,53 @@ final class InterfaceTests: XCTestCase {
         let data = try XCTUnwrap(defaults.data(forKey: key))
         XCTAssertEqual(try JSONDecoder().decode([BookmarkItem].self, from: data), [personal, query])
     }
+
+    @MainActor
+    func testBrowserHistoryVisitsAndSearch() async throws {
+        let suite = "BrowserHistoryTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = BrowserHistoryStore(defaults: defaults)
+        let root = try XCTUnwrap(URL(string: "https://example.invalid"))
+        let slash = try XCTUnwrap(URL(string: "https://example.invalid/"))
+        let detail = try XCTUnwrap(URL(string: "https://example.invalid/guide?q=ios#ipa"))
+        let noon = Calendar.current.startOfDay(for: Date()).addingTimeInterval(12 * 3600)
+        let yesterday = try XCTUnwrap(Calendar.current.date(byAdding: .day, value: -1, to: noon))
+        store.record(url: root, title: "昨天的首页", at: yesterday)
+        store.record(url: root, title: "旧标题", at: noon)
+        store.record(url: detail, title: "  IPA 指南\n", at: noon.addingTimeInterval(60))
+        store.record(url: slash, title: "新版首页", at: noon.addingTimeInterval(120))
+        let restored = BrowserHistoryStore(defaults: defaults)
+        XCTAssertEqual(restored.visits, store.visits)
+        XCTAssertEqual(restored.visits.map(\.title), ["新版首页", "IPA 指南", "昨天的首页"])
+        XCTAssertEqual(restored.visits.first?.visitedAt, noon.addingTimeInterval(120))
+        XCTAssertEqual(restored.visits.filter { $0.matches("ipa 指") }.map(\.url), [detail])
+        XCTAssertEqual(restored.visits.filter { $0.matches("GUIDE?q=ios") }.map(\.url), [detail])
+        restored.remove(ids: [restored.visits[1].id])
+        XCTAssertEqual(BrowserHistoryStore(defaults: defaults).visits.map(\.url), [slash, root])
+    }
+
+    @MainActor
+    func testBrowserHistoryLimitsAndClearing() async throws {
+        let suite = "BrowserHistoryTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("bookmark", forKey: "saved_bookmarks")
+        defaults.set("downloads", forKey: "stored_download_tasks")
+        let store = BrowserHistoryStore(defaults: defaults, limit: 2)
+        for invalid in ["about:blank", "file:///tmp/example", "https://name:secret@example.invalid/"] {
+            store.record(url: try XCTUnwrap(URL(string: invalid)), title: "跳过")
+        }
+        XCTAssertTrue(store.visits.isEmpty)
+        for i in 1...3 {
+            let url = try XCTUnwrap(URL(string: "https://example.invalid/\(i)"))
+            store.record(url: url, title: i == 3 ? " \n" : nil)
+        }
+        XCTAssertEqual(store.visits.map(\.title), ["example.invalid", "example.invalid"])
+        XCTAssertEqual(store.visits.map(\.url.path), ["/3", "/2"])
+        store.clear()
+        XCTAssertTrue(BrowserHistoryStore(defaults: defaults).visits.isEmpty)
+        XCTAssertEqual(defaults.string(forKey: "saved_bookmarks"), "bookmark")
+        XCTAssertEqual(defaults.string(forKey: "stored_download_tasks"), "downloads")
+    }
 }

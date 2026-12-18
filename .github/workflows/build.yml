@@ -112,6 +112,8 @@ jobs:
                      if ".iOS-" in runtime for d in group if d["name"].startswith("iPhone")))
           ')
           echo "TEST_DEVICE=$simulator" >> "$GITHUB_ENV"
+          # 等待模拟器系统服务就绪，避免 UI 测试在辅助功能服务启动前运行。
+          xcrun simctl bootstatus "$simulator" -b
           bash scripts/build-ios.sh -destination "id=$simulator" -configuration Debug \
             -derivedDataPath build/tests -parallel-testing-enabled NO \
             -resultBundlePath "$RUNNER_TEMP/PackageTests" ONLY_ACTIVE_ARCH=YES test
@@ -148,7 +150,7 @@ jobs:
       - name: Confirm both appearances and the populated library were exercised
         run: |
           for suite in PackageTests DarkTests; do
-            for page in Home Library Downloads Browser Bookmarked Certificates Settings; do
+            for page in Home Library Downloads Browser Bookmarked History Certificates Settings; do
               test -s "build/previews/$suite/$page.png"
             done
           done

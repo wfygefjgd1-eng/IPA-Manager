@@ -1,10 +1,15 @@
 import SwiftUI
 
 struct DownloadsView: View {
+    private enum BrowserList: String, Identifiable {
+        case bookmarks, history
+        var id: String { rawValue }
+    }
+
     @EnvironmentObject private var appState: AppState
     @State private var showBrowser = false
-    @State private var showBookmarks = false
-    /// 从书签选中后待打开的 URL；为 nil 时浏览器加载默认主页
+    @State private var browserList: BrowserList?
+    /// 书签和历史记录共用待打开地址，为 nil 时浏览器加载默认主页。
     @State private var initialBrowserURL: URL?
     @ObservedObject private var downloads = DownloadManager.shared.taskModels
     private var tasks: [DownloadItem] { downloads.items }
@@ -63,18 +68,17 @@ struct DownloadsView: View {
             }) {
                 BrowserView(initialURL: initialBrowserURL)
             }
-            .sheet(isPresented: $showBookmarks, onDismiss: {
-                // 点书签 → 关书签 sheet → onDismiss 里再开浏览器 sheet。
-                // 旧实现在书签回调里同时 showBookmarks=false + showBrowser=true：
-                // UIKit 不允许同一 presenter 在 dismiss 动画进行中再 present，
-                // 会间歇性丢掉第二次呈现（书签关了浏览器没出现）。
+            .sheet(item: $browserList, onDismiss: {
+                // 等列表完全关闭再呈现浏览器，避免 UIKit 在转场中丢失第二次呈现。
                 if initialBrowserURL != nil {
                     showBrowser = true
                 }
-            }) {
-                BookmarkView { url in
-                    initialBrowserURL = url
-                    showBookmarks = false
+            }) { list in
+                switch list {
+                case .bookmarks:
+                    BookmarkView(onSelect: selectPage)
+                case .history:
+                    BrowserHistoryView(onSelect: selectPage)
                 }
             }
             .sheet(item: $selectedApp) { app in
@@ -100,11 +104,8 @@ struct DownloadsView: View {
             }
         }
         .overlay(alignment: .leading) {
-            BrowserEdgeActions(page: .downloads, upper: openBrowser) {
-                // 取消书签选择时，不能重新打开上一次已关闭的网址。
-                initialBrowserURL = nil
-                showBookmarks = true
-            }
+            BrowserEdgeActions(page: .downloads(history: { openList(.history) }),
+                               upper: openBrowser, lower: { openList(.bookmarks) })
         }
     }
 
@@ -125,6 +126,16 @@ struct DownloadsView: View {
     private func openBrowser() {
         initialBrowserURL = nil
         showBrowser = true
+    }
+
+    private func openList(_ list: BrowserList) {
+        initialBrowserURL = nil
+        browserList = list
+    }
+
+    private func selectPage(_ url: URL) {
+        initialBrowserURL = url
+        browserList = nil
     }
 
     private func downloadRow(_ task: DownloadTask) -> some View {

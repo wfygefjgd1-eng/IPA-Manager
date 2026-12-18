@@ -8,6 +8,7 @@ final class AppNavigationTests: XCTestCase {
         app.launchEnvironment["IPA_GAN_TEST_DOCUMENT"] = """
         <!doctype html><html lang="zh"><meta charset="UTF-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
+        <title>下载与导入 · IPA GaN</title>
         <style>
         :root { color-scheme: light dark; font: 17px/1.6 -apple-system,sans-serif }
         body { margin: 0 auto; padding: 32px 26px; max-width: 36rem }
@@ -98,13 +99,19 @@ final class AppNavigationTests: XCTestCase {
     private func checkBrowser(_ app: XCUIApplication, populated: Bool) {
         let browser = app.buttons["downloads.browser"]
         let bookmarks = app.buttons["downloads.bookmarks"]
-        XCTAssertTrue(browser.isHittable && bookmarks.isHittable)
+        let history = app.buttons["downloads.history"]
+        XCTAssertTrue(browser.isHittable && bookmarks.isHittable && history.isHittable)
         let upper = browser.frame
         let lower = bookmarks.frame
+        let third = history.frame
+        XCTAssertEqual(upper.size, lower.size)
+        XCTAssertEqual(upper.size, third.size)
         XCTAssertGreaterThanOrEqual(min(upper.height, lower.height), 50)
         XCTAssertGreaterThanOrEqual(lower.minY - upper.maxY, 14)
+        XCTAssertEqual(third.minY - lower.maxY, lower.minY - upper.maxY, accuracy: 0.5)
         XCTAssertLessThanOrEqual(upper.minX, 12)
         XCTAssertEqual(lower.midX, upper.midX, accuracy: 0.5)
+        XCTAssertEqual(third.midX, upper.midX, accuracy: 0.5)
         XCTAssertEqual((upper.midY + lower.midY) / 2, app.frame.midY, accuracy: 2)
         if populated {
             app.swipeUp()
@@ -112,6 +119,7 @@ final class AppNavigationTests: XCTestCase {
             XCTAssertGreaterThan(resume.frame.minX, lower.maxX)
             XCTAssertEqual(browser.frame, upper)
             XCTAssertEqual(bookmarks.frame, lower)
+            XCTAssertEqual(history.frame, third)
             capture("DownloadsScrolled")
         }
         browser.tap()
@@ -126,7 +134,7 @@ final class AppNavigationTests: XCTestCase {
         capture("Browser")
         let closeFrame = close.frame
         let saveFrame = save.frame
-        print("Edge actions: \(upper) \(lower), browser: \(closeFrame) \(saveFrame)")
+        print("Edge actions: \(upper) \(lower) \(third), browser: \(closeFrame) \(saveFrame)")
         XCTAssertEqual(closeFrame.midX, saveFrame.midX, accuracy: 0.5)
         for (original, current) in [(upper, closeFrame), (lower, saveFrame)] {
             XCTAssertEqual(original.midY, current.midY, accuracy: 2)
@@ -139,6 +147,32 @@ final class AppNavigationTests: XCTestCase {
         close.tap()
         XCTAssertTrue(browser.waitForExistence(timeout: 10))
         XCTAssertTrue(bookmarks.isHittable)
+        history.tap()
+        let visit = app.buttons["history.visit"].firstMatch
+        XCTAssertTrue(visit.waitForExistence(timeout: 10))
+        XCTAssertEqual(visit.label, "下载与导入 · IPA GaN")
+        let details = visit.value as? String ?? ""
+        XCTAssertTrue(details.contains("example.invalid") && details.contains(":"), details)
+        if populated {
+            XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label == %@", "如何导入本地安装包"))
+                .firstMatch.waitForExistence(timeout: 5))
+        }
+        capture("History")
+        visit.tap()
+        XCTAssertTrue(close.waitForExistence(timeout: 15))
+        let reopened = expectation(for: NSPredicate(format: "value == %@", "example.invalid"),
+                                   evaluatedWith: address)
+        wait(for: [reopened], timeout: 60)
+        close.tap()
+        XCTAssertTrue(history.waitForExistence(timeout: 10))
+        history.tap()
+        XCTAssertTrue(visit.waitForExistence(timeout: 10))
+        app.buttons["history.clear"].tap()
+        app.buttons["清空历史记录"].tap()
+        XCTAssertTrue(app.staticTexts["暂无历史记录"].waitForExistence(timeout: 10))
+        app.navigationBars["历史记录"].buttons["关闭"].tap()
+        XCTAssertTrue(history.waitForExistence(timeout: 10))
+        XCTAssertFalse(close.exists)
     }
 
     private func checkLibrary(_ app: XCUIApplication) {

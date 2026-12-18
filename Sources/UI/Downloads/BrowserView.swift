@@ -340,7 +340,7 @@ private struct WebView: UIViewRepresentable {
         // UI 测试仍使用 WKWebView，单独加载测试端传入的离线文档。控件查询不遍历
         // 网页的跨进程辅助功能树，避免外网页面或 WebKit 快照超时干扰原生控件检查。
         if let html = ProcessInfo.processInfo.environment["IPA_GAN_TEST_DOCUMENT"],
-           let sample = URL(string: "https://example.invalid/guide") {
+           let sample = initialURL ?? URL(string: "https://example.invalid/guide") {
             webView.accessibilityElementsHidden = true
             context.coordinator.currentURL = sample
             webView.loadHTMLString(html, baseURL: sample)
@@ -492,6 +492,10 @@ private struct WebView: UIViewRepresentable {
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             currentURL = webView.url
+            // 只在主页面成功加载后记录最终地址。输入草稿、加载失败和拦截的下载不写入。
+            if let url = webView.url {
+                BrowserHistoryStore.shared.record(url: url, title: webView.title)
+            }
             DispatchQueue.main.async {
                 self.parent.isLoading = false
                 self.parent.canGoBack = webView.canGoBack

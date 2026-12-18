@@ -21,7 +21,7 @@ if [[ "${!#}" == test ]]; then
     testMetadataReadOnLargeArchive testDownloadProgressIsRowLocal testInstallTransfer testHomeTabsAndAbout \
     testShortcutsBookmarksAndSigningPreferences testAppIdentityAndBrandAsset \
     testCertificateExpansionAtExpiry testCertificateRenewalAndUnknownExpiry testBookmarkPersistence \
-    testLegacy220Bookmarks; do
+    testLegacy220Bookmarks testBrowserHistoryVisitsAndSearch testBrowserHistoryLimitsAndClearing; do
     grep -E "Test Case .*${case_name}.* passed" "$log" >/dev/null || {
       echo "::error::Missing successful regression test $case_name"
       exit 1

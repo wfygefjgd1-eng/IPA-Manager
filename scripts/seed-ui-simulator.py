@@ -28,6 +28,14 @@ def seed(container):
         "totalBytes": 50 * 1024 * 1024, "receivedBytes": (i * 7 % 49 + 1) * 1024 * 1024,
         "createdAt": now - i, "status": "paused",
     } for i in range(1, 25)]).encode()
+    values["browser_history_v1"] = json.dumps([{
+        "id": str(uuid.uuid4()), "url": f"https://{host}/guide",
+        "title": title, "visitedAt": now - age,
+    } for host, title, age in [
+        ("docs.example.invalid", "如何导入本地安装包", 2700),
+        ("help.example.invalid", "证书和描述文件使用说明", 86400),
+        ("apps.example.invalid", "应用版本与更新记录", 172800),
+    ]]).encode()
     path.write_bytes(plistlib.dumps(values, fmt=plistlib.FMT_BINARY))
 
 
