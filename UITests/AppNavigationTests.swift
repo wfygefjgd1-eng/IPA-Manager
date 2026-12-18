@@ -208,6 +208,8 @@ final class AppNavigationTests: XCTestCase {
         let save = app.buttons["browser.addBookmark"].firstMatch
         XCTAssertTrue(save.waitForExistence(timeout: 30))
         XCTAssertTrue(app.buttons["重新加载"].waitForExistence(timeout: 30))
+        let address = app.textFields["browser.address"].firstMatch
+        XCTAssertEqual(address.value as? String, "github.com")
         XCTAssertNotEqual(save.value as? String, "已收藏")
         save.tap()
         XCTAssertEqual(save.value as? String, "已收藏")
@@ -230,6 +232,8 @@ final class AppNavigationTests: XCTestCase {
         XCTAssertEqual(personal.count, 1)
         personal.firstMatch.tap()
         XCTAssertTrue(save.waitForExistence(timeout: 30))
+        XCTAssertTrue(app.buttons["重新加载"].waitForExistence(timeout: 30))
+        XCTAssertEqual(address.value as? String, "github.com")
         XCTAssertEqual(save.value as? String, "已收藏")
         app.buttons["browser.close"].tap()
     }

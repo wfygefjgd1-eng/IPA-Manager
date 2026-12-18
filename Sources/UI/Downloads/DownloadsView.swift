@@ -6,11 +6,15 @@ struct DownloadsView: View {
         var id: String { rawValue }
     }
 
+    private struct BrowserDestination: Identifiable {
+        let id = UUID()
+        let url: URL?
+    }
+
     @EnvironmentObject private var appState: AppState
-    @State private var showBrowser = false
+    @State private var browser: BrowserDestination?
     @State private var browserList: BrowserList?
-    /// 书签和历史记录共用待打开地址，为 nil 时浏览器加载默认主页。
-    @State private var initialBrowserURL: URL?
+    @State private var pendingPage: URL?
     @ObservedObject private var downloads = DownloadManager.shared.taskModels
     private var tasks: [DownloadItem] { downloads.items }
     @State private var selectedApp: AppInfo?
@@ -60,16 +64,15 @@ struct DownloadsView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color(.systemGroupedBackground))
             .navigationTitle("下载")
-            .fullScreenCover(isPresented: $showBrowser, onDismiss: {
-                initialBrowserURL = nil
-            }) {
-                BrowserView(initialURL: initialBrowserURL)
+            // 用同一条数据驱动呈现和初始地址，避免首次选书签时读到上次渲染的空地址。
+            .fullScreenCover(item: $browser) { destination in
+                BrowserView(initialURL: destination.url)
             }
             .sheet(item: $browserList, onDismiss: {
                 // 等列表完全关闭再呈现浏览器，避免 UIKit 在转场中丢失第二次呈现。
-                if initialBrowserURL != nil {
-                    showBrowser = true
-                }
+                guard let url = pendingPage else { return }
+                pendingPage = nil
+                browser = BrowserDestination(url: url)
             }) { list in
                 switch list {
                 case .bookmarks:
@@ -122,17 +125,16 @@ struct DownloadsView: View {
     }
 
     private func openBrowser() {
-        initialBrowserURL = nil
-        showBrowser = true
+        browser = BrowserDestination(url: nil)
     }
 
     private func openList(_ list: BrowserList) {
-        initialBrowserURL = nil
+        pendingPage = nil
         browserList = list
     }
 
     private func selectPage(_ url: URL) {
-        initialBrowserURL = url
+        pendingPage = url
         browserList = nil
     }
 
