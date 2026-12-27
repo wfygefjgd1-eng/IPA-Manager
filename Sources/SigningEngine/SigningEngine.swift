@@ -98,21 +98,7 @@ final class SigningEngine: SigningEngineProtocol {
             throw AppError.signFailed(reason)
         }
 
-        // Keychain 密码读取失败与"无密码"不可区分的问题：受密码保护的证书读不到
-        // 密码时（典型：设备锁定，WhenUnlockedThisDeviceOnly 条目锁屏不可读），
-        // 旧实现用空密码静默继续，最终报 zsign 的"证书或私钥文件无效"，误导排障。
-        let certPassword: String
-        if certificate.isPasswordProtected {
-            guard let stored = certManager.readPassword(for: certificate) else {
-                let reason = "无法读取证书密码（设备可能已锁定），请解锁设备后重试"
-                Logger.error("签名失败: \(reason)")
-                throw AppError.signFailed(reason)
-            }
-            certPassword = stored
-        } else {
-            certPassword = ""
-        }
-
+        let certPassword = try certManager.readPassword(for: certificate)
         let p12URL = try exportP12(identifier: keychainID)
         defer {
             try? fileManager.deleteItem(at: p12URL)

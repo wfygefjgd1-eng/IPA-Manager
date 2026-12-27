@@ -661,6 +661,14 @@ final class AppState: ObservableObject {
         signingTasks.append(task)
         saveState()
 
+        runSigningTask(task, app: app, certificate: certificate, profile: profile,
+                       bundleIDOverride: bundleIDOverride, progress: progress, completion: completion, retry: true)
+    }
+
+    private func runSigningTask(_ task: SigningTask, app: AppInfo, certificate: CertificateInfo,
+                                profile: ProvisioningInfo, bundleIDOverride: String,
+                                progress: @escaping (Double, String) -> Void,
+                                completion: ((Result<String, Error>) -> Void)?, retry: Bool) {
         // zsign 桥接层并发不安全（文件级 thread_local 缓冲之外的静态全局状态），
         // 且注释明确写着"zsign 并发不安全"——但本方法此前派发到并发 global 队列，
         // 手动签名可与自动签名队列的 zsign 任务并发执行（导入 B 触发自动签名期间
@@ -718,7 +726,28 @@ final class AppState: ObservableObject {
                     self.refreshInstalledApps()
                 }
             } catch {
-                DispatchQueue.main.async {
+                if let failure = error as? CredentialError { Logger.error(failure.localizedDescription) }
+                Task { @MainActor in
+                    // 仅凭据读取阶段可重试，此时尚未签名或安装。等待时释放签名串行队列。
+                    if retry, let failure = error as? CredentialError, failure.canRetry {
+                        let phase = "钥匙串暂不可用，请解锁后回到应用，将自动重试一次"
+                        progress(0, phase)
+                        if let index = self.signingTasks.firstIndex(where: { $0.id == task.id }) {
+                            self.signingTasks[index].phase = phase
+                        }
+                        let limit = Date().addingTimeInterval(60)
+                        repeat {
+                            try? await Task.sleep(nanoseconds: 1_000_000_000)
+                        } while !UIApplication.shared.isProtectedDataAvailable && Date() < limit
+                        if UIApplication.shared.isProtectedDataAvailable, Date() <= limit,
+                           self.signingTasks.contains(where: { $0.id == task.id }) {
+                            Logger.info("重新读取签名凭据（OSStatus \(failure.status)）")
+                            self.runSigningTask(task, app: app, certificate: certificate, profile: profile,
+                                                bundleIDOverride: bundleIDOverride, progress: progress,
+                                                completion: completion, retry: false)
+                            return
+                        }
+                    }
                     if let index = self.signingTasks.firstIndex(where: { $0.id == task.id }) {
                         self.signingTasks[index].status = .failed
                         self.signingTasks[index].error = error.localizedDescription

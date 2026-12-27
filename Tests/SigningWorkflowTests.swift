@@ -1,4 +1,5 @@
 import XCTest
+import Security
 import ZIPFoundation
 @testable import IPA_GaN
 
@@ -11,6 +12,22 @@ final class SigningWorkflowTests: XCTestCase {
             throw AppError.fileNotFound("Run scripts/make-signing-fixtures.py first: \(name)")
         }
         return file
+    }
+
+    func testCredentialFailuresAndRetryPolicy() throws {
+        for status in [errSecInteractionNotAllowed, errSecNotAvailable, errSecItemNotFound,
+                       errSecAuthFailed, errSecMissingEntitlement, errSecDecode] {
+            let issue = CredentialError(item: "证书密码", status: status)
+            XCTAssertEqual(issue.canRetry, status == errSecInteractionNotAllowed || status == errSecNotAvailable)
+            XCTAssertTrue(issue.localizedDescription.contains(String(status)))
+            XCTAssertFalse(issue.localizedDescription.contains("已锁定"))
+        }
+        var old = CertificateInfo()
+        XCTAssertEqual(try CertificateManager.shared.readPassword(for: old), "")
+        old.isPasswordProtected = true
+        XCTAssertThrowsError(try CertificateManager.shared.readPassword(for: old)) { error in
+            XCTAssertTrue(error.localizedDescription.contains("缺少密码关联"))
+        }
     }
 
     func testCertificateZIPImport() throws {
@@ -49,7 +66,28 @@ final class SigningWorkflowTests: XCTestCase {
         }
         XCTAssertEqual(duplicate.keychainIdentifier, certificate.keychainIdentifier)
         XCTAssertEqual(duplicate.passwordKeychainIdentifier, certificate.passwordKeychainIdentifier)
-        XCTAssertEqual(manager.readPassword(for: certificate), "offline-test")
+        XCTAssertEqual(try manager.readPassword(for: certificate), "offline-test")
+        XCTAssertThrowsError(try manager.checkCredentials(certificate, repairPassword: "wrong"))
+        XCTAssertEqual(try manager.checkCredentials(certificate), certificate)
+
+        // 仅删除临时测试 P12 对应的密码，模拟私钥仍在、密码条目缺失。
+        let passwordID = try XCTUnwrap(certificate.passwordKeychainIdentifier)
+        let match: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "com.ipamanager.app.certificates.password",
+            kSecAttrAccount as String: passwordID
+        ]
+        XCTAssertEqual(SecItemDelete(match as CFDictionary), errSecSuccess)
+        XCTAssertThrowsError(try manager.readPassword(for: certificate)) { error in
+            XCTAssertEqual((error as? CredentialError)?.status, errSecItemNotFound)
+        }
+        var broken = certificate
+        broken.passwordKeychainIdentifier = nil
+        XCTAssertThrowsError(try manager.checkCredentials(broken, repairPassword: "wrong"))
+        XCTAssertThrowsError(try manager.readPassword(for: certificate))
+        let repaired = try manager.checkCredentials(broken, repairPassword: "offline-test")
+        XCTAssertEqual(repaired, certificate)
+        XCTAssertEqual(try manager.readPassword(for: repaired), "offline-test")
         let profileURL = try fixture("qa.mobileprovision")
         let profile = try ProvisioningManager.shared.importProfile(from: profileURL)
         defer { try? FileManager.default.removeItem(atPath: profile.path) }

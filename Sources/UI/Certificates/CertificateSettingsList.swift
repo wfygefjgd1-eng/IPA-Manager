@@ -45,6 +45,10 @@ struct CertificateSettingsList<Preferences: View>: View {
     @State private var pendingExtractDir: URL?
     @State private var showPasswordSheet = false
     @State private var showAlert = false
+    @State private var repairTarget: CertificateInfo?
+    @State private var repairPassword = ""
+    @State private var showRepair = false
+    @State private var checkingCredentials = false
     @State private var alertMessage = ""
     @State private var isImporting = false
     /// 导入目标：nil = 底部「一键导入证书」全类型；.certificate / .profile = 对应空态框点击直达
@@ -147,6 +151,18 @@ struct CertificateSettingsList<Preferences: View>: View {
                     }
                 )
             }
+            .alert("修复证书密码", isPresented: $showRepair) {
+                SecureField("原 P12 密码", text: $repairPassword)
+                Button("取消", role: .cancel) { repairPassword = ""; repairTarget = nil }
+                Button("验证并保存") {
+                    if let target = repairTarget { inspectCredentials(target, password: repairPassword) }
+                    repairPassword = ""
+                    repairTarget = nil
+                }
+                .disabled(repairPassword.isEmpty)
+            } message: {
+                Text("仅在本机校验，密码匹配后写入钥匙串。")
+            }
             .alert("提示", isPresented: $showAlert) {
                 Button("确定", role: .cancel) {}
             } message: {
@@ -223,7 +239,24 @@ struct CertificateSettingsList<Preferences: View>: View {
                 .accessibilityIdentifier("certificates.add")
             } else {
                 ForEach(appState.certificates) { certificate in
-                    certificateRow(certificate)
+                    VStack(alignment: .leading, spacing: 4) {
+                        certificateRow(certificate)
+                        HStack(spacing: 22) {
+                            Button("检查凭据") { inspectCredentials(certificate) }
+                                .accessibilityIdentifier("certificates.check")
+                            if certificate.isPasswordProtected {
+                                Button("修复密码") {
+                                    repairTarget = certificate
+                                    repairPassword = ""
+                                    showRepair = true
+                                }
+                            }
+                        }
+                        .font(.subheadline)
+                        .buttonStyle(.borderless)
+                        .disabled(checkingCredentials || isImporting)
+                        .frame(minHeight: 44)
+                    }
                 }
                 .onDelete { indexSet in
                     // 快照待删证书再统一删除，避免循环内数组缩短导致删错/越界
@@ -353,6 +386,31 @@ struct CertificateSettingsList<Preferences: View>: View {
         .buttonStyle(.plain)
         .accessibilityLabel(title)
         .accessibilityHint(subtitle)
+    }
+
+    private func inspectCredentials(_ certificate: CertificateInfo, password: String? = nil) {
+        checkingCredentials = true
+        SigningEngine.zsignQueue.async {
+            let result = Result { try CertificateManager.shared.checkCredentials(certificate, repairPassword: password) }
+            DispatchQueue.main.async {
+                checkingCredentials = false
+                guard let index = appState.certificates.firstIndex(where: { $0.id == certificate.id }) else { return }
+                switch result {
+                case .success(let updated):
+                    if updated != certificate {
+                        appState.certificates[index] = updated
+                        if appState.selectedCertificate?.id == updated.id { appState.selectedCertificate = updated }
+                        appState.saveState()
+                    }
+                    alertMessage = password == nil
+                        ? "本机证书和所需密码可读取。未检查在线吊销或设备授权状态。"
+                        : "密码已修复并验证，可以重新签名。"
+                case .failure(let error):
+                    alertMessage = error.localizedDescription
+                }
+                showAlert = true
+            }
+        }
     }
 
     private func certificateRow(_ certificate: CertificateInfo) -> some View {

@@ -1,6 +1,29 @@
 import Foundation
 import Security
 import CryptoKit
+struct CredentialError: LocalizedError {
+    let item: String
+    let status: OSStatus
+
+    var canRetry: Bool {
+        status == errSecInteractionNotAllowed || status == errSecNotAvailable
+    }
+
+    var errorDescription: String? {
+        let action: String
+        switch status {
+        case errSecInteractionNotAllowed: action = "系统暂不允许访问，请解锁并回到应用后重试"
+        case errSecNotAvailable: action = "钥匙串暂不可用，请稍后重试"
+        case errSecItemNotFound: action = "当前钥匙串中未找到记录，请核对签名团队并在设置中检查凭据"
+        case errSecMissingEntitlement: action = "应用缺少钥匙串访问权限，请核对重签权限和签名团队"
+        case errSecAuthFailed: action = "系统认证失败，请检查设备认证设置"
+        case errSecDecode: action = "数据无法解析，请在设置中检查凭据"
+        default: action = "请记录错误码并检查钥匙串权限"
+        }
+        return "\(item)访问失败（OSStatus \(status)）。\(action)"
+    }
+}
+
 final class CertificateManager {
     static let shared = CertificateManager()
 
@@ -85,9 +108,7 @@ final class CertificateManager {
     }
 
     func exportP12(identifier: String, to url: URL) throws {
-        guard let data = self.readP12Data(identifier: identifier) else {
-            throw AppError.certificateInvalid("未找到私钥数据")
-        }
+        let data = try readItem(service: keychainService, account: identifier, item: "证书私钥")
         do {
             try data.write(to: url, options: [.atomic, .completeFileProtection])
             // 与 SigningEngine 的 PEM 私钥文件一致：0600 仅当前用户可读写
@@ -101,21 +122,64 @@ final class CertificateManager {
         }
     }
 
-    func readPassword(for certificate: CertificateInfo) -> String? {
-        guard let passwordID = certificate.passwordKeychainIdentifier else { return nil }
+    private func readItem(service: String, account: String, item: String) throws -> Data {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: keychainPasswordService,
-            kSecAttrAccount as String: passwordID,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
             kSecReturnData as String: true
         ]
         var result: AnyObject?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
-        guard status == errSecSuccess, let data = result as? Data else { return nil }
-        return String(data: data, encoding: .utf8)
+        guard status == errSecSuccess else { throw CredentialError(item: item, status: status) }
+        guard let data = result as? Data, !data.isEmpty else {
+            throw CredentialError(item: item, status: errSecDecode)
+        }
+        return data
     }
 
-    // MARK: - 删除与查询
+    func readPassword(for certificate: CertificateInfo) throws -> String {
+        guard certificate.isPasswordProtected else { return "" }
+        guard let id = certificate.passwordKeychainIdentifier, !id.isEmpty else {
+            throw AppError.certificateInvalid("缺少密码关联，请在设置的证书管理中修复密码")
+        }
+        let data = try readItem(service: keychainPasswordService, account: id, item: "证书密码")
+        guard let password = String(data: data, encoding: .utf8) else {
+            throw CredentialError(item: "证书密码", status: errSecDecode)
+        }
+        return password
+    }
+
+    // 只在原 P12 和输入密码能重现导入时的指纹时修复。旧格式没有指纹时保留原数据。
+    func checkCredentials(_ certificate: CertificateInfo, repairPassword: String? = nil) throws -> CertificateInfo {
+        guard let id = certificate.keychainIdentifier, !id.isEmpty else {
+            throw AppError.certificateInvalid("缺少私钥关联，请重新导入原证书")
+        }
+        let data = try readItem(service: keychainService, account: id, item: "证书私钥")
+        let password = try repairPassword ?? readPassword(for: certificate)
+        guard id.hasPrefix("kcid-") else {
+            if repairPassword != nil { throw AppError.certificateInvalid("旧格式证书请重新导入原文件") }
+            return certificate
+        }
+        guard Self.stableKeychainID(for: data, password: password, role: "cert") == id else {
+            throw AppError.certificateInvalid("密码与保存的证书不匹配，请核对原 P12 密码")
+        }
+        guard repairPassword != nil else { return certificate }
+        guard certificate.isPasswordProtected, !password.isEmpty else {
+            throw AppError.certificateInvalid("请填写原 P12 密码")
+        }
+        let account = Self.stableKeychainID(for: data, password: password, role: "pwd")
+        let result = upsertKeychain(service: keychainPasswordService, account: account, data: Data(password.utf8))
+        guard result.status == errSecSuccess else {
+            throw CredentialError(item: "证书密码写入", status: result.status)
+        }
+        var fixed = certificate
+        fixed.passwordKeychainIdentifier = account
+        guard try readPassword(for: fixed) == password else {
+            throw AppError.certificateInvalid("密码回读校验失败")
+        }
+        return fixed
+    }
 
     /// 删除证书及其对应密码条目。返回是否成功（errSecItemNotFound 视为成功）。
     /// 密码条目按证书 identifier 反查删除，不依赖可能缺失的 passwordKeychainIdentifier，
@@ -546,16 +610,4 @@ final class CertificateManager {
         return (status, status == errSecSuccess)
     }
 
-    private func readP12Data(identifier: String) -> Data? {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: keychainService,
-            kSecAttrAccount as String: identifier,
-            kSecReturnData as String: true
-        ]
-        var result: AnyObject?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
-        guard status == errSecSuccess else { return nil }
-        return result as? Data
-    }
 }
