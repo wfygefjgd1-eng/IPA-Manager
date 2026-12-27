@@ -74,7 +74,9 @@ final class Installer: Installing {
                 if !appInfo.name.isEmpty { appName = appInfo.name }
             }
 
-            LocalInstallServer.shared.setInstallTarget(bundleID)
+            if bundleID == Bundle.main.bundleIdentifier {
+                ExternalDeliveryJournal.record("IPA GaN 自更新，传输完成后将释放后台保活")
+            }
             let payloadURL = baseURL.appendingPathComponent(ipaURL.lastPathComponent)
 
             // 公网 manifest（api.palera.in /genPlist）可用性预检：URL 构造本身恒成功，

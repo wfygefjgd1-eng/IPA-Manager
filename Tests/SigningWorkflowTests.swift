@@ -233,19 +233,22 @@ final class SigningWorkflowTests: XCTestCase {
         await fulfillment(of: [retry], timeout: 12)
     }
 
-    func testSelfUpdateReleasesServer() async throws {
+    func testTransferRetryReleasesServer() async throws {
         let package = try fixture("device.ipa")
         let server = LocalInstallServer.shared
         let base = try server.start(ipaLocalURL: package, localOnly: true)
         defer { server.stop() }
-        server.setInstallTarget(try XCTUnwrap(Bundle.main.bundleIdentifier))
+        XCTAssertTrue(server.isInstallSessionActive(within: 600))
         let (data, _) = try await URLSession.shared.data(from: base.appendingPathComponent("update.ipa"))
         XCTAssertEqual(data, try Data(contentsOf: package))
+        try await Task.sleep(nanoseconds: 500_000_000)
+        let (retry, _) = try await URLSession.shared.data(from: base.appendingPathComponent("retry.ipa"))
+        XCTAssertEqual(retry, data)
         for _ in 0..<60 {
             if !server.isInstallSessionActive(within: 600) { return }
             try await Task.sleep(nanoseconds: 100_000_000)
         }
-        XCTFail("自更新完整传输后未释放服务")
+        XCTFail("完整传输后未释放服务")
     }
 
     func testInstallTransfer() async throws {
