@@ -185,14 +185,16 @@ final class CertificateManager {
     /// 密码条目按证书 identifier 反查删除，不依赖可能缺失的 passwordKeychainIdentifier，
     /// 顺带清除历史版本遗留的孤儿密码。
     @discardableResult
-    func deleteCertificate(_ certificate: CertificateInfo) -> Bool {
+    func deleteCertificate(_ certificate: CertificateInfo, preserving remaining: [CertificateInfo] = []) -> Bool {
         guard let identifier = certificate.keychainIdentifier else { return false }
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: keychainService,
             kSecAttrAccount as String: identifier
         ]
-        let status = SecItemDelete(query as CFDictionary)
+        // 旧版本可能留下多条指向同一凭据的记录，最后一条删除时才清理。
+        let shared = remaining.contains { $0.keychainIdentifier == identifier }
+        let status = shared ? errSecSuccess : SecItemDelete(query as CFDictionary)
         if status != errSecSuccess && status != errSecItemNotFound {
             Logger.error("证书条目删除失败: \(status)")
         }
@@ -201,6 +203,7 @@ final class CertificateManager {
         // 缺失时按证书 identifier 反查（兼容旧版本持久化的证书）
         let pwdIDs = [certificate.passwordKeychainIdentifier, identifier].compactMap { $0 }
         for pwdID in Set(pwdIDs) {
+            if remaining.contains(where: { $0.passwordKeychainIdentifier == pwdID || $0.keychainIdentifier == pwdID }) { continue }
             let pwdQuery: [String: Any] = [
                 kSecClass as String: kSecClassGenericPassword,
                 kSecAttrService as String: keychainPasswordService,

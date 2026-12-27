@@ -28,8 +28,12 @@ final class AppState: ObservableObject {
     @Published var profiles: [ProvisioningInfo] = []
     @Published var signingTasks: [SigningTask] = []
 
-    @Published var selectedCertificate: CertificateInfo?
-    @Published var selectedProfile: ProvisioningInfo?
+    @Published var selectedCertificate: CertificateInfo? {
+        didSet { UserDefaults.standard.set(selectedCertificate?.id.uuidString, forKey: "signing.defaultCertificateID") }
+    }
+    @Published var selectedProfile: ProvisioningInfo? {
+        didSet { UserDefaults.standard.set(selectedProfile?.id.uuidString, forKey: "signing.defaultProfileID") }
+    }
     @Published var selectedTab: Int = 0
     static let settingsTab = 3
     @Published var certificateSettingsRequested = false
@@ -652,6 +656,8 @@ final class AppState: ObservableObject {
         progress: @escaping (Double, String) -> Void,
         completion: ((Result<String, Error>) -> Void)? = nil
     ) {
+        // 使用本地记录的短编号定位多证书切换，不记录设备编号、密码或钥匙串账号。
+        ExternalDeliveryJournal.record("签名准备：本地证书 \(certificate.id.uuidString.prefix(8))，描述文件 \(profile.id.uuidString.prefix(8))")
         var task = SigningTask()
         task.sourceFile = app.path
         task.sourceAppName = app.name
@@ -728,6 +734,10 @@ final class AppState: ObservableObject {
             } catch {
                 if let failure = error as? CredentialError { Logger.error(failure.localizedDescription) }
                 Task { @MainActor in
+                    if let failure = error as? CredentialError {
+                        let available = UIApplication.shared.isProtectedDataAvailable ? "可用" : "不可用"
+                        ExternalDeliveryJournal.record("证书 \(certificate.id.uuidString.prefix(8))：\(failure.item) OSStatus \(failure.status)，受保护数据\(available)")
+                    }
                     // 仅凭据读取阶段可重试，此时尚未签名或安装。等待时释放签名串行队列。
                     if retry, let failure = error as? CredentialError, failure.canRetry {
                         let phase = "钥匙串暂不可用，请解锁后回到应用，将自动重试一次"
@@ -1793,11 +1803,10 @@ final class AppState: ObservableObject {
         // 既要后台执行（残留可能数 GB，主线程同步删会卡启动），又要保证在
         // 首次已签应用扫描之后跑（清扫期间引用列表才完整，不会误删解析中的目录）。
 
-        // 选中项不持久化，恢复后必须重新挑选：优先“最新签发”的有效证书/描述文件。
-        // 不能简单取 first(valid)——数组按导入顺序排列，续期换证后旧证书可能仍
-        // 未到期（甚至已被苹果吊销但本地状态看不出来），继续占着默认位会签出
-        // iOS 拒绝安装的包（“无法验证其完整性”）。旧实现只在 nil 时取第一个有效项，
-        // 且证书页被改成纯展示后用户无法手动改默认——这正是“删掉证书重导才好”的根源。
+        // 先恢复用户选择的本地记录，旧版本未保存选择、过期或已删除时才重新挑选。
+        selectedCertificate = Self.restoredCertificate(from: certificates, defaults: .standard)
+        let profileID = UserDefaults.standard.string(forKey: "signing.defaultProfileID")
+        selectedProfile = profiles.first { $0.id.uuidString == profileID && $0.status == .valid }
         _ = ensureValidSigningDefaults()
 
         // 启动清扫证书导入残留：上次会话若在"托管 P12 副本已复制、证书导入未完成"
@@ -2172,6 +2181,11 @@ final class AppState: ObservableObject {
 
     // MARK: - 默认证书 / 描述文件选择
 
+    static func restoredCertificate(from entries: [CertificateInfo], defaults: UserDefaults) -> CertificateInfo? {
+        let id = defaults.string(forKey: "signing.defaultCertificateID")
+        return entries.first { $0.id.uuidString == id && $0.status == .valid }
+    }
+
     /// 最新签发的有效证书（notBefore 最晚；同刻取到期更晚者），可限定 Team。
     /// 续期后新旧证书会同时存在：必须优先新证书——旧证书即便还没到期也可能
     /// 已被苹果吊销，本地状态看不出来，继续用它签名会产出 iOS 拒绝安装的包。
@@ -2220,7 +2234,7 @@ final class AppState: ObservableObject {
     /// 校正默认证书/描述文件：当前选择已过期、已被删除，或与另一项 Team 不一致时，
     /// 自动切到最新的有效项。返回默认组合是否可用。
     ///
-    /// 背景：选中项不持久化，但一次会话内导入续期证书/描述文件时旧选择会一直
+    /// 背景：一次会话内导入续期证书/描述文件时旧选择会一直
     /// 占着默认位——旧证书即使仍显示“有效”也可能已被苹果吊销（本地无法离线
     /// 判定），继续用它签名就是“安装时提示无法验证其完整性”。旧实现只能靠
     /// 删除旧证书触发重选，这正是用户“删掉重导才好”的根源。
@@ -2326,7 +2340,7 @@ final class AppState: ObservableObject {
         // 被替换的旧记录若指向不同的 Keychain 条目，一并清理（ID 相同说明新条目
         // 已覆盖，绝不能删，否则会把刚写入的私钥/密码删掉）。
         if let old = replaced, old.keychainIdentifier != certificate.keychainIdentifier {
-            CertificateManager.shared.deleteCertificate(old)
+            CertificateManager.shared.deleteCertificate(old, preserving: certificates)
         }
 
         // 新导入的有效证书在“当前默认缺失/失效”或“签发时间不早于当前默认”时接管：
@@ -2367,7 +2381,7 @@ final class AppState: ObservableObject {
             selectedCertificate = nil
         }
         // 同步清理 Keychain 中的私钥与密码条目，避免删除后残留
-        CertificateManager.shared.deleteCertificate(certificate)
+        CertificateManager.shared.deleteCertificate(certificate, preserving: certificates)
         // 删除默认证书后立即重选最新有效项（并校正 Team 不匹配的描述文件）
         _ = ensureValidSigningDefaults()
         saveState()

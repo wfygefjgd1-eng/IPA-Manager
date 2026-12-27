@@ -16,7 +16,7 @@ if [[ "${!#}" == test-without-building ]]; then
   }
 fi
 if [[ "${!#}" == test ]]; then
-  for case_name in testCredentialFailuresAndRetryPolicy testDeviceIPASigningWithExtensions testCertificateZIPImport testImportRollback \
+  for case_name in testRestoreSigningChoice testCredentialFailuresAndRetryPolicy testDeviceIPASigningWithExtensions testCertificateZIPImport testImportRollback \
     testSingleEntryExtraction testMixed214And218Data testUnindexed218PackagesOnly \
     testMetadataReadOnLargeArchive testDownloadProgressIsRowLocal testInstallTransfer testHomeTabsAndAbout \
     testShortcutsBookmarksAndSigningPreferences testAppIdentityAndBrandAsset \

@@ -14,6 +14,22 @@ final class SigningWorkflowTests: XCTestCase {
         return file
     }
 
+    func testRestoreSigningChoice() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var first = CertificateInfo()
+        first.expireDate = Date().addingTimeInterval(86400)
+        var second = first
+        second.id = UUID()
+        XCTAssertNil(AppState.restoredCertificate(from: [first, second], defaults: defaults))
+        defaults.set(second.id.uuidString, forKey: "signing.defaultCertificateID")
+        XCTAssertEqual(AppState.restoredCertificate(from: [first, second], defaults: defaults), second)
+        XCTAssertNil(AppState.restoredCertificate(from: [first], defaults: defaults))
+        second.expireDate = .distantPast
+        XCTAssertNil(AppState.restoredCertificate(from: [first, second], defaults: defaults))
+    }
+
     func testCredentialFailuresAndRetryPolicy() throws {
         for status in [errSecInteractionNotAllowed, errSecNotAvailable, errSecItemNotFound,
                        errSecAuthFailed, errSecMissingEntitlement, errSecDecode] {
@@ -67,6 +83,8 @@ final class SigningWorkflowTests: XCTestCase {
         XCTAssertEqual(duplicate.keychainIdentifier, certificate.keychainIdentifier)
         XCTAssertEqual(duplicate.passwordKeychainIdentifier, certificate.passwordKeychainIdentifier)
         XCTAssertEqual(try manager.readPassword(for: certificate), "offline-test")
+        XCTAssertTrue(manager.deleteCertificate(duplicate, preserving: [certificate]))
+        XCTAssertEqual(try manager.checkCredentials(certificate), certificate)
         XCTAssertThrowsError(try manager.checkCredentials(certificate, repairPassword: "wrong"))
         XCTAssertEqual(try manager.checkCredentials(certificate), certificate)
 
