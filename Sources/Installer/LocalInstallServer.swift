@@ -15,6 +15,8 @@ final class LocalInstallServer {
     private var connections: [NWConnection] = []
     private var servingIPA: URL?
     private var manifestData: Data?
+    private var localManifestOpenedAt: Date?
+    private var receivedInstallRequest = false
     private var lastBaseURL: URL?
     /// 服务器是否处于运行状态（start 就绪到 stop 之间）：stop 的幂等判定与日志降噪
     private var isRunning = false
@@ -155,11 +157,8 @@ final class LocalInstallServer {
     ///    （ready 等待，最长 5 秒）isRunning 仍为 false，不能据此判空闲；
     /// 2) 上一个会话的 IPA 已完整发出（EOF / 传输中止）且距今超过 5 秒——
     ///    SpringBoard 下载完成后（或已断开）不再需要旧服务器，可安全重启；
-    /// 3) **死会话解锁（仅限"零活动"会话）**：open 已发起但 SpringBoard 从未
-    ///    前来（自 start 起无任何连接/请求超过 45 秒）——该会话已无存在意义
-    ///    （典型成因：回桌面后进程被挂起、系统静默忽略弹窗），绝不能让下一
-    ///    次安装为它空等 15 分钟（实测"连续安装全部卡死、只有重启 App 才恢复"
-    ///    的根因；健康传输的分块活动会持续刷新活动时间戳，不受此规则影响）；
+    /// 3) 本地清单已交给系统，但 3 秒后仍未收到清单或 IPA 请求，
+    ///    允许下一次安装接管。公网清单无法在这里观察，仍保留弹窗保护。
     /// 3b) **弹窗停留会话保护（v1.0.176）**：SpringBoard 已来过（manifest 已
     ///    拉取、安装确认弹窗正在展示）但用户尚未点"安装"的会话，绝不按 45 秒
     ///    无差别解锁——旧规则下用户在弹窗停留超过 45 秒，下一个并发安装会把
@@ -173,18 +172,26 @@ final class LocalInstallServer {
         let began = Date()
         while true {
             var idle = false
+            var retry = false
             // 全部状态读取在单次 queue.sync 内完成（本函数运行在调用方后台队列，
             // 不得在 sync 内再嵌套 sync——会话窗口判定按同一份快照内联计算）
             ServerQueue.shared.queue.sync {
+                guard !isStarting else { return }
                 let now = Date()
+                retry = canReplaceUnclaimedManifest(at: now)
                 let neverContacted = (lastActivityDate == nil)
                 let sinceStart = startedDate.map { now.timeIntervalSince($0) } ?? 0
                 let sinceActivity = lastActivityDate.map { now.timeIntervalSince($0) } ?? 0
                 let sessionWindowOpen = isRunning && sinceStart < 600
-                idle = (!isRunning && !isStarting)
+                idle = !isRunning || retry
                     || (transferCompletedDate.map { now.timeIntervalSince($0) >= 5 } ?? false)
                     || (neverContacted && sinceStart >= 45)
                     || (!neverContacted && sinceActivity >= 45 && !sessionWindowOpen)
+                // 判空和占用在同一队列完成，防止连续点击同时启动多个监听器。
+                if idle { isStarting = true }
+            }
+            if retry {
+                ExternalDeliveryJournal.record("上次本机清单未收到系统请求，重新启动安装服务")
             }
             if idle { return }
             if Date().timeIntervalSince(began) >= hardCap {
@@ -196,6 +203,7 @@ final class LocalInstallServer {
 
     func start(ipaLocalURL: URL, localOnly: Bool = false) throws -> URL {
         try waitForPreviousInstallIdle()
+        defer { ServerQueue.shared.queue.sync { isStarting = false } }
 
         // 端口重试：49152-65535 与系统临时源端口同段，偶发 EADDRINUSE
         // （.failed 在 ready 等待中报告）。换随机端口重试最多 3 次，而不是
@@ -219,12 +227,6 @@ final class LocalInstallServer {
     /// 单次启动尝试（stop 旧会话 → 随机端口监听 → 等 ready → 探测 → 保活）。
     /// 抛出的 AppError 描述为具体原因（无"启动失败"前缀），由 start 统一包装。
     private func startOnce(ipaLocalURL: URL, localOnly: Bool) throws -> URL {
-        // 先于入口 stop() 登记启动状态：从现在到 isRunning 置 true 之间是"启动中"
-        // 窗口，必须让并发安装的"等空闲"判定看到忙（详见 isStarting 注释）。
-        // defer 复位覆盖全部退出路径（就绪成功 / ready 超时抛错 / 异常），且在
-        // isRunning 置 true 之后才执行，两标志之间不存在同时为 false 的空窗。
-        ServerQueue.shared.queue.sync { isStarting = true }
-        defer { ServerQueue.shared.queue.sync { isStarting = false } }
         stop()
 
         let port = UInt16.random(in: 49152...65535)
@@ -353,8 +355,24 @@ final class LocalInstallServer {
 
     /// 记录一次"安装已发起"活动（itms-services 打开成功后调用，任意线程安全）：
     /// 回前台/保活超时据此识别"用户还在安装确认弹窗/下载进行中"，不停服务器。
-    func noteInstallOpened() {
-        ServerQueue.shared.queue.sync { lastActivityDate = Date() }
+    func noteInstallOpened(at date: Date = Date()) {
+        ServerQueue.shared.queue.sync {
+            lastActivityDate = date
+            guard manifestData != nil else { return }
+            localManifestOpenedAt = date
+            ServerQueue.shared.queue.asyncAfter(deadline: .now() + 8) { [weak self] in
+                guard let self, self.localManifestOpenedAt == date,
+                      self.canReplaceUnclaimedManifest(at: Date()) else { return }
+                ExternalDeliveryJournal.record("8 秒内未收到系统清单请求，可关闭仅本机安装并联网重试")
+            }
+        }
+    }
+
+    // 仅在服务队列上判断。探测根目录和应用自检都不能代表系统已取清单。
+    private func canReplaceUnclaimedManifest(at now: Date) -> Bool {
+        guard isRunning, let opened = localManifestOpenedAt, !receivedInstallRequest,
+              connections.isEmpty else { return false }
+        return now.timeIntervalSince(opened) >= 3
     }
 
     /// 最近 interval 秒内是否有安装相关活动（itms-services 打开 / 新连接 / 收到请求 /
@@ -388,6 +406,9 @@ final class LocalInstallServer {
             listener = nil
             servingIPA = nil
             manifestData = nil
+            localManifestOpenedAt = nil
+            receivedInstallRequest = false
+            lastActivityDate = nil
             lastBaseURL = nil
             isRunning = false
             startedDate = nil
@@ -513,11 +534,13 @@ final class LocalInstallServer {
             let manifest = manifestData ?? Data()
             Logger.info("响应 manifest.plist: \(manifest.count) 字节")
             if !request.lowercased().contains("\r\nx-ipa-self-test:") {
+                receivedInstallRequest = true
                 ExternalDeliveryJournal.record("收到安装清单请求，等待 IPA 请求", level: .ok)
             }
             let response = httpResponse(status: 200, contentType: "application/xml", body: manifest)
             sendAndClose(response, connection: connection)
         } else if path.hasSuffix(".ipa") {
+            receivedInstallRequest = true
             Logger.info("开始流式发送 IPA: \(servingIPA?.lastPathComponent ?? "unknown")")
             ExternalDeliveryJournal.record("SpringBoard 开始拉取 IPA")
             streamIPA(connection: connection)

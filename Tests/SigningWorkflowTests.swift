@@ -210,6 +210,28 @@ final class SigningWorkflowTests: XCTestCase {
         try await checkInstallTransfer(localOnly: true)
     }
 
+    func testRetryAfterUnclaimedLocalManifest() async throws {
+        let package = try fixture("device.ipa")
+        let server = LocalInstallServer.shared
+        let base = try server.start(ipaLocalURL: package, localOnly: true)
+        defer { server.stop() }
+        let manifest = Data("test manifest".utf8)
+        server.cacheManifest(manifest)
+        XCTAssertTrue(Installer.verifyManifest(base.appendingPathComponent("manifest.plist"), expected: manifest))
+        server.noteInstallOpened(at: Date().addingTimeInterval(-23))
+        let retry = expectation(description: "切换联网后无需重启")
+        DispatchQueue.global().async {
+            defer { retry.fulfill() }
+            do {
+                let next = try server.start(ipaLocalURL: package)
+                XCTAssertEqual(next.host, "127.0.0.1")
+            } catch {
+                XCTFail(error.localizedDescription)
+            }
+        }
+        await fulfillment(of: [retry], timeout: 12)
+    }
+
     func testInstallTransfer() async throws {
         try await checkInstallTransfer(localOnly: false)
     }
