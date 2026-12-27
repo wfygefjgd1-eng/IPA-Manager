@@ -1,206 +1,42 @@
-name: iOS Build
-
+name: Publish verified 223 artifact
 on:
   push:
-    branches: [main, master, 'release/**', 'optimize/**']
-    tags: ['v*']
-  pull_request:
-    branches: [main, master]
-  workflow_dispatch:
-
+    branches: [release/verified-223]
 permissions:
-  contents: read
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
+  actions: read
+  contents: write
 jobs:
-  build:
-    runs-on: macos-15
-    timeout-minutes: 60
+  release:
+    runs-on: ubuntu-24.04-arm
+    env:
+      RELEASE_SHA: 237e5e5c8299c2ee7baebed24c1c068e74c2afb0
+      RELEASE_TAG: v1.0.223
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
+          ref: ${{ env.RELEASE_SHA }}
           persist-credentials: false
-
-      - name: Verify working baseline and release ancestry
+      - name: Verify tag and successful build
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # #214 是 main 上的成功构建，与同名旧标签的代码不同。
-          git merge-base --is-ancestor 59041104aef98f72937e020c54968ba571491272 HEAD || {
-            echo "::error::Missing the working build 214 baseline"
-            exit 1
-          }
-          # 用户已在真机使用 220。以成功的 #243 为准，避免从旧默认分支重新开始。
-          git merge-base --is-ancestor 0c3847e9e627f58bd6fb684f5a82536e1da782a6 HEAD || {
-            echo "::error::Missing the working IPA GaN 1.0.220 baseline from run 243"
-            exit 1
-          }
-          latest=$(gh release view --json tagName --jq .tagName)
-          git merge-base --is-ancestor "refs/tags/$latest" HEAD || {
-            echo "::error::Current revision does not contain the latest release $latest"
-            exit 1
-          }
-          echo "::notice::Build 214 and 220 ancestry confirmed. Previous release $latest. Source $GITHUB_SHA"
-
-      - name: Set up Xcode and XcodeGen
-        run: |
-          echo "Apple Silicon host $(uname -m)"
-          test "$(uname -m)" = arm64
-          xcodebuild -version
-          # 直接使用固定版本的通用二进制，避免每次构建都更新 Homebrew。
-          cd "$RUNNER_TEMP"
-          curl -fLsS --retry 3 -o xcodegen.zip https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
-          echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  xcodegen.zip" | shasum -a 256 -c -
-          unzip -q xcodegen.zip
-          echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
-          xcodegen/bin/xcodegen --version
-
-      - uses: actions/cache/restore@v4
-        id: openssl
-        with:
-          path: Vendor/openssl
-          key: crypto-ios-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-openssl.sh') }}
-
-      - name: Prepare device and simulator libcrypto
-        run: |
-          for sdk in iphoneos iphonesimulator; do
-            if [[ ! -s Vendor/openssl/$sdk/lib/libcrypto.a || ! -s Vendor/openssl/$sdk/include/openssl/crypto.h ]]; then
-              bash scripts/build-openssl.sh
-              break
-            fi
-          done
-          lipo Vendor/openssl/iphoneos/lib/libcrypto.a -verify_arch arm64
-          lipo Vendor/openssl/iphonesimulator/lib/libcrypto.a -verify_arch "$(uname -m)"
-
-      - uses: actions/cache/save@v4
-        if: steps.openssl.outputs.cache-hit != 'true'
-        with:
-          path: Vendor/openssl
-          key: ${{ steps.openssl.outputs.cache-primary-key }}
-
-      - name: Generate Xcode project and check shared group
-        run: |
-          xcodegen generate
-          for plist in IPAManager.entitlements Sources/ShareExtension/IPAManager{Share,Action}.entitlements; do
-            /usr/libexec/PlistBuddy -c "Print :com.apple.security.application-groups:0" "$plist" | grep -Fx group.com.ipamanager.app
-          done
-
-      - name: Build unsigned device IPA
-        run: |
-          bash scripts/build-ios.sh -sdk iphoneos -destination 'generic/platform=iOS' \
-            -configuration Release -derivedDataPath build/device CODE_SIGNING_ALLOWED=NO build
-          mkdir -p build/artifacts build/staging/Payload
-          cp -R "build/device/Build/Products/Release-iphoneos/IPA GaN.app" build/staging/Payload/
-          (cd build/staging && zip -qr ../artifacts/IPA-GaN-unsigned.ipa Payload)
-
-      - name: Check version, app identity, document handling and both extensions
-        run: |
-          python3 scripts/verify-ipa.py build/artifacts/IPA-GaN-unsigned.ipa
-          cd build/artifacts
-          shasum -a 256 IPA-GaN-unsigned.ipa | tee IPA-GaN-unsigned.ipa.sha256
-
-      - name: Test import, upgrade, downloads, signing and installation transfer on iOS
-        run: |
-          export PATH="$(brew --prefix openssl@3)/bin:$PATH"
-          python3 scripts/make-signing-fixtures.py build/artifacts/IPA-GaN-unsigned.ipa
-          simulator=$(xcrun simctl list devices available -j | python3 -c '
-          import json, sys
-          devices = json.load(sys.stdin)["devices"]
-          print(next(d["udid"] for runtime, group in reversed(list(devices.items()))
-                     if ".iOS-" in runtime for d in group if d["name"].startswith("iPhone")))
-          ')
-          echo "TEST_DEVICE=$simulator" >> "$GITHUB_ENV"
-          # 等待模拟器系统服务就绪，避免 UI 测试在辅助功能服务启动前运行。
-          xcrun simctl bootstatus "$simulator" -b
-          bash scripts/build-ios.sh -destination "id=$simulator" -configuration Debug \
-            -derivedDataPath build/tests -parallel-testing-enabled NO \
-            -resultBundlePath "$RUNNER_TEMP/PackageTests" ONLY_ACTIVE_ARCH=YES test
-
-      - name: Recheck navigation in dark mode with large text
-        run: |
-          xcrun simctl bootstatus "$TEST_DEVICE" -b
-          # 用本次设备包作为列表展示样本。实际重签、描述文件和扩展由 SigningWorkflowTests 独立验证。
-          container=$(xcrun simctl get_app_container "$TEST_DEVICE" com.ipamanager.app data)
-          mkdir -p "$container/Documents/Signed"
-          cp build/artifacts/IPA-GaN-unsigned.ipa "$container/Documents/Signed/Interface-Sample.ipa"
-          # 只修改此临时模拟器已关闭的应用容器。冷启动后由正式的存储读取路径恢复样例。
-          xcrun simctl shutdown "$TEST_DEVICE"
-          python3 scripts/seed-ui-simulator.py "$container"
-          xcrun simctl bootstatus "$TEST_DEVICE" -b
-          xcrun simctl ui "$TEST_DEVICE" appearance dark
-          xcrun simctl ui "$TEST_DEVICE" content_size extra-extra-extra-large
-          bash scripts/build-ios.sh -destination "id=$TEST_DEVICE" -configuration Debug \
-            -derivedDataPath build/tests -parallel-testing-enabled NO \
-            -only-testing:"IPA GaN UI Tests/AppNavigationTests/testHomeTabsAndAbout" \
-            -resultBundlePath "$RUNNER_TEMP/DarkTests" ONLY_ACTIVE_ARCH=YES test-without-building
-
-      - name: Export UI screenshots
-        if: always()
-        run: |
-          for suite in PackageTests DarkTests; do
-            bundle="$RUNNER_TEMP/$suite"
-            if [[ -d "$bundle.xcresult" ]]; then bundle="$bundle.xcresult"; fi
-            if [[ -d "$bundle" ]]; then
-              python3 scripts/export-ui-previews.py "$bundle" "build/previews/$suite"
-            fi
-          done
-
-      - name: Confirm both appearances and the populated library were exercised
-        run: |
-          for suite in PackageTests DarkTests; do
-            for page in Home Library Downloads Browser Bookmarked Bookmarks History Certificates Settings; do
-              test -s "build/previews/$suite/$page.png"
-            done
-          done
-          for page in Detail Selection DownloadsScrolled Collapsed; do
-            test -s "build/previews/DarkTests/$page.png" || {
-              echo "::error::Missing $page screenshot. Check the simulator library sample and UI test."
-              exit 1
-            }
-          done
-
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: IPA-GaN-UI
-          path: build/previews
-          if-no-files-found: warn
-          retention-days: 14
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: IPA-GaN-Build
-          path: |
-            build/artifacts/IPA-GaN-unsigned.ipa
-            build/artifacts/IPA-GaN-unsigned.ipa.sha256
-          if-no-files-found: error
-          retention-days: 14
-
-  release:
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: build
-    runs-on: ubuntu-24.04-arm
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
+          test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
+          test "$(gh api repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG --jq .object.sha)" = "$RELEASE_SHA"
+          gh api repos/$GITHUB_REPOSITORY/actions/runs/52096906316 | jq -e --arg sha "$RELEASE_SHA" '.head_sha==$sha and .conclusion=="success" and .run_number==257'
+          test "$(gh release view --json tagName --jq .tagName)" = v1.0.222
       - uses: actions/download-artifact@v4
         with:
+          github-token: ${{ github.token }}
+          run-id: 52096906316
           name: IPA-GaN-Build
           path: artifacts
-      - name: Publish the verified device IPA
+      - name: Verify and publish
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.ref_name }}
         run: |
-          (cd artifacts && sha256sum -c IPA-GaN-unsigned.ipa.sha256)
-          python3 scripts/verify-ipa.py artifacts/IPA-GaN-unsigned.ipa
-          gh release create "$RELEASE_TAG" artifacts/IPA-GaN-unsigned.ipa \
-            artifacts/IPA-GaN-unsigned.ipa.sha256 --verify-tag \
-            --title "IPA GaN $RELEASE_TAG" --notes-file RELEASE_NOTES.md --latest
+          cd artifacts
+          echo "787908f6d61f371e8d86909333958ebe3088198a1338ecc5220f751ca14edd20  IPA-GaN-unsigned.ipa" | sha256sum -c -
+          sha256sum -c IPA-GaN-unsigned.ipa.sha256
+          cd ..
+          GITHUB_REF_TYPE=tag GITHUB_REF_NAME="$RELEASE_TAG" python3 scripts/verify-ipa.py artifacts/IPA-GaN-unsigned.ipa
+          gh release create "$RELEASE_TAG" artifacts/IPA-GaN-unsigned.ipa artifacts/IPA-GaN-unsigned.ipa.sha256 --verify-tag --title "IPA GaN $RELEASE_TAG" --notes-file RELEASE_NOTES.md --latest
