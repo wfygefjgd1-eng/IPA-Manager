@@ -64,6 +64,30 @@ final class SigningWorkflowTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: XCTUnwrap(contents.profileURL)), try Data(contentsOf: profile))
     }
 
+    // 在临时模拟器中推进备份年龄，走真实启动清理和钥匙串读取路径。
+    private func checkBackupExpiry(_ certificate: CertificateInfo) throws {
+        let defaults = UserDefaults.standard
+        let key = "stored_certificates"
+        let backup = key + "_backup"
+        let timestamp = backup + "_date"
+        let snapshot = [key, backup, timestamp].map { ($0, defaults.object(forKey: $0)) }
+        defer { for (name, value) in snapshot { defaults.set(value, forKey: name) } }
+        let saved = try JSONEncoder().encode([certificate])
+        defaults.set(saved, forKey: key)
+        for days in [6, 8, 30] {
+            defaults.set(Data("invalid backup".utf8), forKey: backup)
+            defaults.set(Date().addingTimeInterval(-Double(days) * 86400), forKey: timestamp)
+            CertificateManager.cleanupServerIdentityKeychainItems()
+            let store = UserDefaultsStore()
+            XCTAssertEqual(defaults.data(forKey: backup) == nil, days > 7)
+            XCTAssertEqual(defaults.object(forKey: timestamp) == nil, days > 7)
+            XCTAssertEqual(defaults.data(forKey: key), saved)
+            let restored = try XCTUnwrap(store.loadCertificates().first)
+            XCTAssertEqual(try CertificateManager.shared.checkCredentials(restored), certificate)
+            print("Checked certificate and password after backup cleanup at day \(days)")
+        }
+    }
+
     @MainActor
     func testDeviceIPASigningWithExtensions() async throws {
         let p12 = try fixture("qa.p12")
@@ -83,6 +107,7 @@ final class SigningWorkflowTests: XCTestCase {
         XCTAssertEqual(duplicate.keychainIdentifier, certificate.keychainIdentifier)
         XCTAssertEqual(duplicate.passwordKeychainIdentifier, certificate.passwordKeychainIdentifier)
         XCTAssertEqual(try manager.readPassword(for: certificate), "offline-test")
+        try checkBackupExpiry(certificate)
         XCTAssertTrue(manager.deleteCertificate(duplicate, preserving: [certificate]))
         XCTAssertEqual(try manager.checkCredentials(certificate), certificate)
         XCTAssertThrowsError(try manager.checkCredentials(certificate, repairPassword: "wrong"))
