@@ -5,13 +5,34 @@ enum LoopbackDomain {
     static let host = "ipa-gan.backloop.dev"
 
     static func accepts(_ addresses: [String]) -> Bool {
-        !addresses.isEmpty && addresses.allSatisfy { $0 == "127.0.0.1" || $0 == "::1" }
+        !addresses.isEmpty && addresses.allSatisfy(isLoopback)
+    }
+
+    private static func isLoopback(_ value: String) -> Bool {
+        if value == "127.0.0.1" { return true }
+        var ip = in6_addr()
+        guard inet_pton(AF_INET6, value, &ip) == 1 else { return false }
+        let bytes = withUnsafeBytes(of: ip) { Array($0) }
+        return bytes == Array<UInt8>(repeating: 0, count: 15) + [1]
+            || bytes == Array<UInt8>(repeating: 0, count: 10) + [255, 255, 127, 0, 0, 1]
+    }
+
+    static func addressKind(_ value: String) -> String {
+        if isLoopback(value) { return value }
+        if value == "0.0.0.0" || value == "::" { return "空地址（可能被 DNS 过滤）" }
+        if value.hasPrefix("198.18.") || value.hasPrefix("198.19.") { return "基准测试地址（可能为代理 Fake IP）" }
+        if value.hasPrefix("64:ff9b:") { return "NAT64 地址" }
+        return value.contains(":") ? "其他 IPv6" : "其他 IPv4"
     }
 
     // Run on the install worker before reserving the listener. Never use a public DNS override.
     static func checkResolution() throws {
         var records: UnsafeMutablePointer<addrinfo>?
-        let status = getaddrinfo(host, nil, nil, &records)
+        var hints = addrinfo()
+        hints.ai_family = AF_UNSPEC
+        hints.ai_socktype = SOCK_STREAM
+        hints.ai_protocol = Int32(IPPROTO_TCP)
+        let status = getaddrinfo(host, nil, &hints, &records)
         guard status == 0, let first = records else {
             throw AppError.installFailed("回环域名 DNS 查询失败（\(status)），请检查网络或关闭实验开关")
         }
@@ -28,7 +49,8 @@ enum LoopbackDomain {
             cursor = item.ai_next
         }
         guard accepts(Array(addresses)) else {
-            throw AppError.installFailed("DNS 返回非本机地址，已停止安装")
+            let kinds = Set(addresses.map(addressKind)).sorted().joined(separator: "、")
+            throw AppError.installFailed("回环 DNS 异常（" + kinds + "），请更换网络或关闭仅本机安装")
         }
         ExternalDeliveryJournal.record("回环 DNS 检查通过 " + addresses.sorted().joined(separator: ", "))
     }

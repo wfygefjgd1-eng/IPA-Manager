@@ -36,6 +36,28 @@ final class LocalInstallServer {
     /// 判定依据——整个 IPA 发完后 SpringBoard 不再需要旧服务器，可安全重启。
     /// 仅在服务器串行队列读写（sendFileChunks 及其 send 完成回调运行在该队列）。
     private var transferCompletedDate: Date?
+    private var selfUpdate = false
+    private var completedUpdate: UUID?
+
+    func setInstallTarget(_ identifier: String) {
+        ServerQueue.shared.queue.sync {
+            selfUpdate = !identifier.isEmpty && identifier == Bundle.main.bundleIdentifier
+            if selfUpdate { ExternalDeliveryJournal.record("检测到 IPA GaN 自更新，传输完成后将释放后台保活") }
+        }
+    }
+
+    // Keep the listener alive through the entire download and a short retry window.
+    private func finishUpdateWhenIdle(_ token: UUID) {
+        ServerQueue.shared.queue.asyncAfter(deadline: .now() + 2) { [weak self] in
+            guard let self, self.completedUpdate == token, self.isRunning, !self.isStarting else { return }
+            guard self.connections.isEmpty else {
+                self.finishUpdateWhenIdle(token)
+                return
+            }
+            self.stopOnServerQueue()
+            ExternalDeliveryJournal.record("自更新包已发完，已停止监听并请求释放后台保活", level: .ok)
+        }
+    }
     /// 每连接"请求头空闲"看门狗（仅在服务器串行队列创建/触发/清理）：
     /// 监听器绑定全部接口（安装会话期间），本机探测/扫描器可能建立连接后
     /// 静默滞留、永不发送完整请求——无超时会无限占用连接与描述符，挤占
@@ -185,7 +207,7 @@ final class LocalInstallServer {
                 let sinceActivity = lastActivityDate.map { now.timeIntervalSince($0) } ?? 0
                 let sessionWindowOpen = isRunning && sinceStart < 600
                 idle = !isRunning || retry
-                    || (transferCompletedDate.map { now.timeIntervalSince($0) >= 5 } ?? false)
+                    || (connections.isEmpty && transferCompletedDate.map { now.timeIntervalSince($0) >= 5 } == true)
                     || (neverContacted && sinceStart >= 45)
                     || (!neverContacted && sinceActivity >= 45 && !sessionWindowOpen)
                 // 判空和占用在同一队列完成，防止连续点击同时启动多个监听器。
@@ -413,25 +435,28 @@ final class LocalInstallServer {
     }
 
     func stop() {
-        var wasRunning = false
-        ServerQueue.shared.queue.sync {
-            wasRunning = isRunning
-            connections.forEach { $0.cancel() }
-            connections.removeAll()
-            connectionIdleTimers.values.forEach { $0.cancel() }
-            connectionIdleTimers.removeAll()
-            listener?.cancel()
-            listener = nil
-            servingIPA = nil
-            manifestData = nil
-            localManifestOpenedAt = nil
-            receivedInstallRequest = false
-            lastActivityDate = nil
-            lastBaseURL = nil
-            isRunning = false
-            startedDate = nil
-            transferCompletedDate = nil
-        }
+        ServerQueue.shared.queue.sync { stopOnServerQueue() }
+    }
+
+    private func stopOnServerQueue() {
+        let wasRunning = isRunning
+        selfUpdate = false
+        completedUpdate = nil
+        connections.forEach { $0.cancel() }
+        connections.removeAll()
+        connectionIdleTimers.values.forEach { $0.cancel() }
+        connectionIdleTimers.removeAll()
+        listener?.cancel()
+        listener = nil
+        servingIPA = nil
+        manifestData = nil
+        localManifestOpenedAt = nil
+        receivedInstallRequest = false
+        lastActivityDate = nil
+        lastBaseURL = nil
+        isRunning = false
+        startedDate = nil
+        transferCompletedDate = nil
         if wasRunning {
             Logger.info("本地安装服务器已停止")
         }
@@ -559,6 +584,8 @@ final class LocalInstallServer {
             sendAndClose(response, connection: connection)
         } else if path.hasSuffix(".ipa") {
             receivedInstallRequest = true
+            completedUpdate = nil
+            transferCompletedDate = nil
             Logger.info("开始流式发送 IPA: \(servingIPA?.lastPathComponent ?? "unknown")")
             ExternalDeliveryJournal.record("SpringBoard 开始拉取 IPA")
             streamIPA(connection: connection)
@@ -629,7 +656,12 @@ final class LocalInstallServer {
             // 整个 IPA 已完整发出：记录 EOF 时刻。连续安装的下一个 start()
             // 据此判定"上一个会话已空闲"（见 waitForPreviousInstallIdle）。
             transferCompletedDate = Date()
-            ExternalDeliveryJournal.record("IPA 传输完成（等待用户在系统弹窗确认安装）", level: .ok)
+            ExternalDeliveryJournal.record("IPA 传输完成，等待系统安装", level: .ok)
+            if selfUpdate, connections.contains(where: { $0 === connection }) {
+                let token = UUID()
+                completedUpdate = token
+                finishUpdateWhenIdle(token)
+            }
             try? handle.close()
             self.connections.removeAll { $0 === connection }
             connection.cancel()

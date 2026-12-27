@@ -18,7 +18,7 @@ fi
 if [[ "${!#}" == test ]]; then
   for case_name in testRestoreSigningChoice testCredentialFailuresAndRetryPolicy testDeviceIPASigningWithExtensions testCertificateZIPImport testImportRollback \
     testSingleEntryExtraction testMixed214And218Data testUnindexed218PackagesOnly \
-    testMetadataReadOnLargeArchive testDownloadProgressIsRowLocal testInstallTransfer testLocalInstallMode testLoopbackHTTPS testInstallAudioMixing testRetryAfterUnclaimedLocalManifest testHomeTabsAndAbout \
+    testMetadataReadOnLargeArchive testDownloadProgressIsRowLocal testInstallTransfer testSelfUpdateReleasesServer testLocalInstallMode testLoopbackHTTPS testInstallAudioMixing testRetryAfterUnclaimedLocalManifest testHomeTabsAndAbout \
     testShortcutsBookmarksAndSigningPreferences testAppIdentityAndBrandAsset \
     testCertificateExpansionAtExpiry testCertificateRenewalAndUnknownExpiry testBookmarkPersistence \
     testLegacy220Bookmarks testBrowserHistoryVisitsAndSearch testBrowserHistoryLimitsAndClearing \

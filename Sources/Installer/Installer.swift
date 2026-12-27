@@ -74,6 +74,7 @@ final class Installer: Installing {
                 if !appInfo.name.isEmpty { appName = appInfo.name }
             }
 
+            LocalInstallServer.shared.setInstallTarget(bundleID)
             let payloadURL = baseURL.appendingPathComponent(ipaURL.lastPathComponent)
 
             // 公网 manifest（api.palera.in /genPlist）可用性预检：URL 构造本身恒成功，

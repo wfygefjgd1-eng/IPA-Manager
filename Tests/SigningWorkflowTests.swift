@@ -233,6 +233,21 @@ final class SigningWorkflowTests: XCTestCase {
         await fulfillment(of: [retry], timeout: 12)
     }
 
+    func testSelfUpdateReleasesServer() async throws {
+        let package = try fixture("device.ipa")
+        let server = LocalInstallServer.shared
+        let base = try server.start(ipaLocalURL: package, localOnly: true)
+        defer { server.stop() }
+        server.setInstallTarget(try XCTUnwrap(Bundle.main.bundleIdentifier))
+        let (data, _) = try await URLSession.shared.data(from: base.appendingPathComponent("update.ipa"))
+        XCTAssertEqual(data, try Data(contentsOf: package))
+        for _ in 0..<60 {
+            if !server.isInstallSessionActive(within: 600) { return }
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        XCTFail("自更新完整传输后未释放服务")
+    }
+
     func testInstallTransfer() async throws {
         try await checkInstallTransfer(localOnly: false)
     }
@@ -348,6 +363,10 @@ extension SigningWorkflowTests {
         let root = try XCTUnwrap(SecCertificateCreateWithData(nil, credentials.root as CFData))
         XCTAssertTrue(LoopbackDomain.accepts(["127.0.0.1", "::1"]))
         XCTAssertFalse(LoopbackDomain.accepts([]))
+        XCTAssertTrue(LoopbackDomain.accepts(["::ffff:127.0.0.1", "0:0:0:0:0:0:0:1"]))
+        XCTAssertFalse(LoopbackDomain.accepts(["::ffff:192.0.2.1"]))
+        XCTAssertFalse(LoopbackDomain.accepts(["64:ff9b::7f00:1", "::1"]))
+        XCTAssertFalse(LoopbackDomain.accepts(["198.18.0.1", "127.0.0.1"]))
         XCTAssertFalse(LoopbackDomain.accepts(["127.0.0.1", "192.0.2.1"]))
         let identity = try credentials.identity()
         var leaf: SecCertificate?
