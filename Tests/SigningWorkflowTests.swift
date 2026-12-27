@@ -1,4 +1,5 @@
 import XCTest
+import AVFoundation
 import Security
 import ZIPFoundation
 @testable import IPA_GaN
@@ -325,6 +326,18 @@ private final class TestLoopbackTrust: NSObject, URLSessionDelegate, @unchecked 
 }
 
 extension SigningWorkflowTests {
+    @MainActor
+    func testInstallAudioMixing() throws {
+        let session = AVAudioSession.sharedInstance()
+        let previous = (session.category, session.mode, session.categoryOptions)
+        defer { try? session.setCategory(previous.0, mode: previous.1, options: previous.2) }
+        try BackgroundAudioKeepAlive.configureAudioSession(session)
+        XCTAssertEqual(session.mode, .default)
+        XCTAssertTrue(session.categoryOptions.contains(.mixWithOthers))
+        XCTAssertFalse(session.categoryOptions.contains(.duckOthers))
+        XCTAssertFalse(session.categoryOptions.contains(.interruptSpokenAudioAndMixWithOthers))
+    }
+
     func testLoopbackHTTPS() async throws {
         let credentials = try LoopbackTLS.generate()
         let profile = try PropertyListSerialization.propertyList(from: credentials.profile(), format: nil)

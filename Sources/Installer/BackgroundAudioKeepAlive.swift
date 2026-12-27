@@ -46,12 +46,19 @@ final class BackgroundAudioKeepAlive: NSObject {
         }
     }
 
+    // 静音保活与媒体混音，不请求降低音量或中断其他应用。
+    static func configureAudioSession(_ session: AVAudioSession) throws {
+        try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+    }
+
     private func startOnMainThread() {
         guard !isActive else { return }
+        let session = AVAudioSession.sharedInstance()
+        var activated = false
         do {
-            let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playback, mode: .spokenAudio, options: [.mixWithOthers, .duckOthers])
+            try Self.configureAudioSession(session)
             try session.setActive(true)
+            activated = true
             let wav = Self.silentWAV(seconds: 1)
             let player = try AVAudioPlayer(data: wav)
             // 音量用极小的非零值（不用 0.0）：部分 iOS 版本把 0 音量判定为"无实际音频输出"，
@@ -59,8 +66,9 @@ final class BackgroundAudioKeepAlive: NSObject {
             // 0.001 人耳完全听不到，但系统识别为"正在播放音频"，保活可靠。
             player.volume = 0.001
             player.numberOfLoops = -1
-            player.prepareToPlay()
-            player.play()
+            guard player.prepareToPlay(), player.play() else {
+                throw AppError.installFailed("无法启动静音保活")
+            }
             self.player = player
             isActive = true
             Logger.info("后台音频保活已启动（player.isPlaying=\(player.isPlaying)，本地安装服务器持续监听）")
@@ -71,6 +79,9 @@ final class BackgroundAudioKeepAlive: NSObject {
             startHeartbeat()
             scheduleAutoStop()
         } catch {
+            if activated {
+                try? session.setActive(false, options: .notifyOthersOnDeactivation)
+            }
             Logger.warning("后台音频保活启动失败: \(error.localizedDescription)")
             // 激活失败（会话被系统拒绝等）时进程退后台几秒内必被挂起、安装必败：
             // 至少申请一段后台时间（~30 秒），足够 SpringBoard 拉取 manifest 并开始
@@ -189,6 +200,7 @@ final class BackgroundAudioKeepAlive: NSObject {
     }
 
     private func stopOnMainThread() {
+        endEmergencyBackgroundTask()
         guard isActive else { return }
         autoStopWorkItem?.cancel()
         autoStopWorkItem = nil
@@ -197,7 +209,6 @@ final class BackgroundAudioKeepAlive: NSObject {
         player?.stop()
         player = nil
         isActive = false
-        endEmergencyBackgroundTask()
         do {
             try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         } catch {
