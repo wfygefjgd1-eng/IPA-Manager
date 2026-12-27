@@ -1,3 +1,9 @@
+IPA GaN 1.0.228 测试版
+
+- 实验开关使用 ipa-gan.backloop.dev 获取本机清单。DNS 查询可能联网，仅接受 127.0.0.1 或 ::1。IPA 保持 localhost 地址。
+- backloop.dev 已停止公共证书服务。本次使用设备生成的 IPA GaN DNS Test CA，需移除旧实验描述文件后重新配置。测试完成请移除。
+- 默认联网安装不变。尚需验证系统安装器是否接受域名回环。
+
 IPA GaN 1.0.227 测试版
 
 - 仅本机安装改用 https://localhost，支持 IPv4 和 IPv6 回环，默认仍联网优先。

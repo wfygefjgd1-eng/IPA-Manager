@@ -333,9 +333,25 @@ extension SigningWorkflowTests {
         XCTAssertEqual(payloads.first?["PayloadType"] as? String, "com.apple.security.root")
         XCTAssertEqual(payloads.first?["PayloadContent"] as? Data, credentials.root)
         let root = try XCTUnwrap(SecCertificateCreateWithData(nil, credentials.root as CFData))
+        XCTAssertTrue(LoopbackDomain.accepts(["127.0.0.1", "::1"]))
+        XCTAssertFalse(LoopbackDomain.accepts([]))
+        XCTAssertFalse(LoopbackDomain.accepts(["127.0.0.1", "192.0.2.1"]))
+        let identity = try credentials.identity()
+        var leaf: SecCertificate?
+        XCTAssertEqual(SecIdentityCopyCertificate(identity, &leaf), errSecSuccess)
+        let certificate = try XCTUnwrap(leaf)
+        let policy = SecPolicyCreateSSL(true, LoopbackDomain.host as CFString)
+        var result: SecTrust?
+        XCTAssertEqual(SecTrustCreateWithCertificates(certificate, policy, &result), errSecSuccess)
+        let trust = try XCTUnwrap(result)
+        XCTAssertEqual(SecTrustSetAnchorCertificates(trust, [root] as CFArray), errSecSuccess)
+        XCTAssertTrue(SecTrustEvaluateWithError(trust, nil))
         let server = LocalInstallServer.shared
         let package = try fixture("device.ipa")
-        let base = try server.start(ipaLocalURL: package, tlsIdentity: credentials.identity())
+        let base = try server.start(ipaLocalURL: package, tlsIdentity: identity)
+        let domainURL = try XCTUnwrap(LoopbackDomain.manifestURL(base: base))
+        XCTAssertEqual(domainURL.host, "ipa-gan.backloop.dev")
+        XCTAssertEqual(domainURL.port, base.port)
         defer { server.stop() }
         XCTAssertEqual(base.scheme, "https")
         XCTAssertEqual(base.host, "localhost")

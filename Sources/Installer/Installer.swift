@@ -51,8 +51,9 @@ final class Installer: Installing {
             // 只能靠这条链路定位——open 是否受理、SpringBoard 是否来拉取、传输
             // 是否完成，任何一环断了报告直接可见
             ExternalDeliveryJournal.record("安装流程开始: \(ipaURL.lastPathComponent)")
-            ExternalDeliveryJournal.record(localOnly ? "localhost HTTPS 安装：跳过外部清单服务" : "联网优先安装")
+            ExternalDeliveryJournal.record(localOnly ? "公网域名回环 HTTPS 安装：跳过外部清单服务" : "联网优先安装")
             let identity = localOnly ? try LoopbackTLS.load().identity() : nil
+            if localOnly { try LoopbackDomain.checkResolution() }
             let baseURL = try LocalInstallServer.shared.start(ipaLocalURL: ipaURL, tlsIdentity: identity)
             serverStarted = true
 
@@ -248,13 +249,20 @@ final class Installer: Installing {
         let data = generateLocalManifestData(bundleID: bundleID, name: name, version: version, payloadURL: payloadURL)
         guard !data.isEmpty else { return nil }
         LocalInstallServer.shared.cacheManifest(data)
-        let manifestURL = baseURL.appendingPathComponent("manifest.plist")
+        // Only the manifest uses public DNS. The IPA URL stays on localhost.
+        let manifestURL: URL
+        if verify {
+            guard let url = LoopbackDomain.manifestURL(base: baseURL) else { return nil }
+            manifestURL = url
+        } else {
+            manifestURL = baseURL.appendingPathComponent("manifest.plist")
+        }
         Logger.info("本地 manifest 已生成并缓存: \(data.count) 字节 -> \(manifestURL.absoluteString)")
         if verify {
             guard Self.verifyManifest(manifestURL, expected: data) else {
-                throw AppError.installFailed("本机 HTTPS 自检失败，请检查系统证书信任设置")
+                throw AppError.installFailed("域名回环自检失败，请检查 DNS 和 DNS Test CA 信任设置")
             }
-            ExternalDeliveryJournal.record("localhost HTTPS 清单自检通过，等待 iOS 请求清单", level: .ok)
+            ExternalDeliveryJournal.record("公网域名回环 HTTPS 清单自检通过，等待 iOS 请求清单", level: .ok)
         }
         return manifestURL
     }
@@ -262,7 +270,7 @@ final class Installer: Installing {
     // 在安装后台队列读回完整清单，自检请求与系统请求分开记录。
     static func verifyManifest(_ url: URL, expected: Data) -> Bool {
         guard !expected.isEmpty, url.user == nil, url.password == nil,
-              (url.scheme == "https" && url.host == "localhost") ||
+              (url.scheme == "https" && url.host == LoopbackDomain.host) ||
               (url.scheme == "http" && url.host == "127.0.0.1") else { return false }
         let config = URLSessionConfiguration.ephemeral
         config.connectionProxyDictionary = [:]

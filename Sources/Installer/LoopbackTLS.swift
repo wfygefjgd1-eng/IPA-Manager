@@ -29,7 +29,7 @@ struct LoopbackTLS: Codable {
         defer { lock.unlock() }
         let key: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: "com.ipamanager.loopback.tls.v2",
+            kSecAttrService as String: "com.ipamanager.loopback.tls.v3",
             kSecAttrAccount as String: "localhost"
         ]
         var query = key
@@ -43,7 +43,7 @@ struct LoopbackTLS: Codable {
             throw AppError.installFailed("无法读取本机 HTTPS 凭据（\(status)）")
         }
         guard provision else {
-            throw AppError.installFailed("请在设置中导出并信任新版 localhost 证书，226 的证书不适用")
+            throw AppError.installFailed("请在设置中导出并信任新版 DNS Test 证书，旧实验描述文件不适用")
         }
         let fresh = try generate()
         _ = try fresh.identity()
@@ -76,7 +76,7 @@ struct LoopbackTLS: Codable {
     func profile() throws -> Data {
         let tag = "com.ipamanager.loopback"
         let suffix = SHA256.hash(data: root).prefix(4).map { String(format: "%02X", $0) }.joined()
-        let title = "IPA GaN Localhost " + suffix
+        let title = "IPA GaN DNS Test " + suffix
         let cert: [String: Any] = [
             "PayloadType": "com.apple.security.root", "PayloadVersion": 1,
             "PayloadUUID": id.uuidString, "PayloadIdentifier": tag + ".root",

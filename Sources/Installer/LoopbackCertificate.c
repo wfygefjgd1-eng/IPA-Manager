@@ -12,7 +12,7 @@ static int extension(X509 *cert, int nid, const char *value) {
 
 static int issue(X509 *cert, EVP_PKEY *key, X509 *issuer, EVP_PKEY *signer, int ca) {
     X509_NAME *name = X509_get_subject_name(cert);
-    const char *cn = ca ? "IPA GaN Localhost CA" : "localhost";
+    const char *cn = ca ? "IPA GaN DNS Test CA" : "ipa-gan.backloop.dev";
     if (!X509_set_version(cert, 2) ||
         !ASN1_INTEGER_set(X509_get_serialNumber(cert), ca ? 1 : 2) ||
         !X509_gmtime_adj(X509_getm_notBefore(cert), -300) ||
@@ -24,7 +24,7 @@ static int issue(X509 *cert, EVP_PKEY *key, X509 *issuer, EVP_PKEY *signer, int 
         !extension(cert, NID_key_usage, ca ? "critical,keyCertSign,cRLSign" : "critical,digitalSignature,keyEncipherment"))
         return 0;
     if (!ca && (!extension(cert, NID_ext_key_usage, "serverAuth") ||
-                !extension(cert, NID_subject_alt_name, "DNS:localhost,IP:127.0.0.1,IP:::1"))) return 0;
+                !extension(cert, NID_subject_alt_name, "DNS:ipa-gan.backloop.dev,DNS:localhost,IP:127.0.0.1,IP:::1"))) return 0;
     return X509_sign(cert, signer, EVP_sha256()) > 0;
 }
 
