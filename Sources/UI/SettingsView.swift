@@ -56,7 +56,7 @@ struct SettingsView: View {
                     Text("签名与安装")
                 } footer: {
                     Text(localOnly
-                         ? "清单和 IPA 均通过本机 HTTPS 提供。iOS 仍可能要求联网。\n① 导出到「文件」并打开，前往系统设置安装描述文件。\n② 在通用 → 关于本机 → 证书信任设置中信任 IPA GaN Loopback Test CA。\n根证书信任影响全系统。仅安装本机生成的文件，测试后请在通用 → VPN 与设备管理中移除。证书有效期 30 天。"
+                         ? "清单和 IPA 均通过 https://localhost 提供。iOS 仍可能要求联网。\n① 先移除 226 的 IPA GaN HTTPS 描述文件。将新版导出到「文件」并打开，前往系统设置安装描述文件。\n② 在通用 → 关于本机 → 证书信任设置中信任 IPA GaN Localhost CA。\n根证书信任影响全系统。仅安装本机生成的文件，测试后请在通用 → VPN 与设备管理中移除。证书有效期 30 天。"
                          : "默认联网获取安装清单，IPA 留在本机。")
                     Text(manualSigningMode
                          ? "手动模式下可在应用详情修改 Bundle ID。自动签名已暂停，关闭手动模式后恢复所选设置。"
@@ -113,7 +113,7 @@ struct SettingsView: View {
             do {
                 let url = try await Task.detached(priority: .userInitiated) {
                     let data = try LoopbackTLS.load(provision: true).profile()
-                    let file = FileManager.default.temporaryDirectory.appendingPathComponent("IPA-GaN-HTTPS.mobileconfig")
+                    let file = FileManager.default.temporaryDirectory.appendingPathComponent("IPA-GaN-Localhost.mobileconfig")
                     try data.write(to: file, options: .atomic)
                     return file
                 }.value

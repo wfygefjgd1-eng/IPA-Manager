@@ -312,7 +312,7 @@ private final class TestLoopbackTrust: NSObject, URLSessionDelegate, @unchecked 
 
     func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
                     completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
-        guard challenge.protectionSpace.host == "127.0.0.1",
+        guard ["localhost", "127.0.0.1", "::1", "[::1]"].contains(challenge.protectionSpace.host),
               let trust = challenge.protectionSpace.serverTrust,
               SecTrustSetAnchorCertificates(trust, [root] as CFArray) == errSecSuccess,
               SecTrustSetAnchorCertificatesOnly(trust, true) == errSecSuccess,
@@ -338,15 +338,19 @@ extension SigningWorkflowTests {
         let base = try server.start(ipaLocalURL: package, tlsIdentity: credentials.identity())
         defer { server.stop() }
         XCTAssertEqual(base.scheme, "https")
-        XCTAssertEqual(base.host, "127.0.0.1")
+        XCTAssertEqual(base.host, "localhost")
         let payload = base.appendingPathComponent("device.ipa")
         let manifest = Installer.shared.generateLocalManifestData(
             bundleID: "com.example.test", name: "Example", version: "1", payloadURL: payload)
         server.cacheManifest(manifest)
         let session = URLSession(configuration: .ephemeral, delegate: TestLoopbackTrust(root: root), delegateQueue: nil)
         defer { session.invalidateAndCancel() }
-        let (xml, _) = try await session.data(from: base.appendingPathComponent("manifest.plist"))
-        XCTAssertEqual(xml, manifest)
+        let port = try XCTUnwrap(base.port)
+        for host in ["localhost", "127.0.0.1", "[::1]"] {
+            let url = try XCTUnwrap(URL(string: "https://\(host):\(port)/manifest.plist"))
+            let (xml, _) = try await session.data(from: url)
+            XCTAssertEqual(xml, manifest, host)
+        }
         let (ipa, _) = try await session.data(from: payload)
         XCTAssertEqual(ipa, try Data(contentsOf: package))
     }

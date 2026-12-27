@@ -51,7 +51,7 @@ final class Installer: Installing {
             // 只能靠这条链路定位——open 是否受理、SpringBoard 是否来拉取、传输
             // 是否完成，任何一环断了报告直接可见
             ExternalDeliveryJournal.record("安装流程开始: \(ipaURL.lastPathComponent)")
-            ExternalDeliveryJournal.record(localOnly ? "仅本机 HTTPS 安装：跳过外部清单服务" : "联网优先安装")
+            ExternalDeliveryJournal.record(localOnly ? "localhost HTTPS 安装：跳过外部清单服务" : "联网优先安装")
             let identity = localOnly ? try LoopbackTLS.load().identity() : nil
             let baseURL = try LocalInstallServer.shared.start(ipaLocalURL: ipaURL, tlsIdentity: identity)
             serverStarted = true
@@ -96,7 +96,7 @@ final class Installer: Installing {
 
             if manifestURL == nil {
                 // 本地 fallback：生成 plist Data 并通过 LocalInstallServer.cacheManifest 缓存，
-                // 返回本地 http URL（http://127.0.0.1:port/manifest.plist），确保打开 itms-services 前已缓存
+                // 返回同一监听器上的本地清单 URL，确保打开 itms-services 前已缓存
                 guard let localURL = try generateLocalManifestURL(
                     verify: localOnly,
                     bundleID: bundleID, name: appName, version: version,
@@ -240,7 +240,7 @@ final class Installer: Installing {
     }
 
     /// 本地 manifest URL 生成并缓存：先生成 Data 调用 LocalInstallServer.cacheManifest，
-    /// 再返回本地 http URL（http://127.0.0.1:port/manifest.plist），确保 itms-services 打开前已缓存。
+    /// 再返回同一监听器上的本地清单 URL，确保 itms-services 打开前已缓存。
     /// - Parameters: baseURL 为 LocalInstallServer.start 返回的 http baseURL（含端口）
     private func generateLocalManifestURL(
         verify: Bool, bundleID: String, name: String, version: String, payloadURL: URL, baseURL: URL
@@ -254,14 +254,16 @@ final class Installer: Installing {
             guard Self.verifyManifest(manifestURL, expected: data) else {
                 throw AppError.installFailed("本机 HTTPS 自检失败，请检查系统证书信任设置")
             }
-            ExternalDeliveryJournal.record("本机 HTTPS 清单自检通过，等待 iOS 请求清单", level: .ok)
+            ExternalDeliveryJournal.record("localhost HTTPS 清单自检通过，等待 iOS 请求清单", level: .ok)
         }
         return manifestURL
     }
 
     // 在安装后台队列读回完整清单，自检请求与系统请求分开记录。
     static func verifyManifest(_ url: URL, expected: Data) -> Bool {
-        guard url.host == "127.0.0.1", !expected.isEmpty else { return false }
+        guard !expected.isEmpty, url.user == nil, url.password == nil,
+              (url.scheme == "https" && url.host == "localhost") ||
+              (url.scheme == "http" && url.host == "127.0.0.1") else { return false }
         let config = URLSessionConfiguration.ephemeral
         config.connectionProxyDictionary = [:]
         config.urlCache = nil

@@ -245,7 +245,11 @@ final class LocalInstallServer {
         parameters.allowLocalEndpointReuse = true
         let endpointPort = NWEndpoint.Port(rawValue: port)!
         let listener: NWListener
-        if localOnly {
+        if tlsIdentity != nil {
+            // localhost may resolve to ::1 or 127.0.0.1. Restrict both families to lo0.
+            parameters.requiredInterfaceType = .loopback
+            listener = try NWListener(using: parameters, on: endpointPort)
+        } else if localOnly {
             parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: endpointPort)
             listener = try NWListener(using: parameters)
         } else {
@@ -336,7 +340,7 @@ final class LocalInstallServer {
             probeLogs = holder.logs.isEmpty ? candidates.map { "\($0) -> 未探测" } : holder.logs
         }
         let scheme = tlsIdentity == nil ? "http" : "https"
-        let host = "127.0.0.1"
+        let host = tlsIdentity == nil ? "127.0.0.1" : "localhost"
         let baseURL = URL(string: "\(scheme)://\(host):\(port)")!
         ServerQueue.shared.queue.sync {
             self.lastBaseURL = baseURL
