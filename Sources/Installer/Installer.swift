@@ -8,6 +8,11 @@ protocol Installing {
 
 final class Installer: Installing {
     static let shared = Installer()
+    static let localOnlyKey = "setting_install_local_only"
+
+    static func useExternalManifest(localOnly: Bool, probe: () -> Bool) -> Bool {
+        !localOnly && probe()
+    }
 
     func install(ipaPath: String, certificate: CertificateInfo, onInstallOpened: (() -> Void)? = nil) throws {
         Logger.info("开始本地安装: \(ipaPath)")
@@ -25,15 +30,16 @@ final class Installer: Installing {
         // + 逐接口同步探测（各 4s+），IPA 元数据解析涉及整包解压（数百 MB），
         // 若留在 UI 主线程同步执行会卡死数秒~数分钟，有被看门狗杀进程的风险。
         // 完成后回主线程执行 UIApplication.shared.open。
+        let localOnly = UserDefaults.standard.bool(forKey: Self.localOnlyKey)
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            self?.performInstall(ipaPath: ipaPath, certificate: certificate, onInstallOpened: onInstallOpened)
+            self?.performInstall(localOnly: localOnly, ipaPath: ipaPath, certificate: certificate, onInstallOpened: onInstallOpened)
         }
     }
 
     /// 后台执行完整安装流程（服务器启动/探测 + IPA 元数据解析 + manifest 生成），
     /// 出错时记录错误日志（若本次安装已成功启动服务器则一并停掉）；成功后再切回
     /// 主线程打开 itms-services 链接。
-    private func performInstall(ipaPath: String, certificate: CertificateInfo, onInstallOpened: (() -> Void)?) {
+    private func performInstall(localOnly: Bool, ipaPath: String, certificate: CertificateInfo, onInstallOpened: (() -> Void)?) {
         // 只有 start() 成功返回，本次安装才"拥有"了本地服务器。start 抛错（等待
         // 上一个安装空闲超时、监听器就绪失败）时，服务器要么仍属于上一个可能正在
         // 向 SpringBoard 传输 IPA 的会话，要么已被 startOnce 的失败路径自行清理——
@@ -45,11 +51,8 @@ final class Installer: Installing {
             // 只能靠这条链路定位——open 是否受理、SpringBoard 是否来拉取、传输
             // 是否完成，任何一环断了报告直接可见
             ExternalDeliveryJournal.record("安装流程开始: \(ipaURL.lastPathComponent)")
-            // 本地服务器只负责流式提供 IPA；manifest 走公网 HTTPS
-            // （api.palera.in /genPlist 生成，Feather 同款），绕开 iOS 27
-            // 系统安装进程拒绝本地 HTTP manifest、以及蜂窝 CGNAT IP 本机
-            // 不可自访问两个问题。
-            let baseURL = try LocalInstallServer.shared.start(ipaLocalURL: ipaURL)
+            ExternalDeliveryJournal.record(localOnly ? "仅本机安装：跳过外部清单服务" : "联网优先安装")
+            let baseURL = try LocalInstallServer.shared.start(ipaLocalURL: ipaURL, localOnly: localOnly)
             serverStarted = true
 
             // 解析安装元数据（bundle-identifier / 名称 / 版本）。
@@ -75,10 +78,10 @@ final class Installer: Installing {
             // 真正的失败发生在 SpringBoard 拉 manifest 时（无外网 / DNS 污染 / 服务
             // 故障），那时已无法纠正。这里先做一次同步预检（后台线程，请求超时 2 秒、
             // 信号量等待上限 3 秒），失败直接走本地 manifest（cacheManifest +
-            // 127.0.0.1 URL），保证无外网/被墙环境仍可安装。
+            // 127.0.0.1 URL），由系统决定是否接受本机 HTTP 清单。
             var manifestURL: URL?
-            var isLocalFallback = false
-            if Self.isExternalManifestServiceReachable() {
+            var usesLocalManifest = false
+            if Self.useExternalManifest(localOnly: localOnly, probe: Self.isExternalManifestServiceReachable) {
                 manifestURL = try generateExternalManifestURL(
                     bundleID: bundleID, name: appName, version: version,
                     payloadURL: payloadURL
@@ -86,29 +89,30 @@ final class Installer: Installing {
                 if manifestURL == nil {
                     throw AppError.installFailed("公网 manifest 生成返回 nil")
                 }
-            } else {
+            } else if !localOnly {
                 Logger.warning("api.palera.in 预检不可达（2 秒超时），直接使用本地 manifest")
             }
 
             if manifestURL == nil {
                 // 本地 fallback：生成 plist Data 并通过 LocalInstallServer.cacheManifest 缓存，
                 // 返回本地 http URL（http://127.0.0.1:port/manifest.plist），确保打开 itms-services 前已缓存
-                guard let localURL = generateLocalManifestURL(
+                guard let localURL = try generateLocalManifestURL(
+                    verify: localOnly,
                     bundleID: bundleID, name: appName, version: version,
                     payloadURL: payloadURL, baseURL: baseURL
                 ) else {
                     throw AppError.installFailed("本地 manifest 生成失败")
                 }
                 manifestURL = localURL
-                isLocalFallback = true
-                Logger.info("已回退到本地 manifest: \(localURL.absoluteString)")
+                usesLocalManifest = true
+                Logger.info("使用本地 manifest: \(localURL.absoluteString)")
             }
 
             guard let finalManifestURL = manifestURL else {
                 throw AppError.installFailed("manifest 生成失败")
             }
-            if isLocalFallback {
-                Logger.info("本地 manifest 已缓存，准备打开 itms-services (local fallback)")
+            if usesLocalManifest {
+                Logger.info("本地 manifest 已缓存，准备打开 itms-services")
             }
 
             // itms-services 链接的 url 参数编码，照抄 Feather 同款双重编码：
@@ -124,9 +128,9 @@ final class Installer: Installing {
             }
 
             DispatchQueue.main.async { [weak self] in
-                if isLocalFallback {
+                if usesLocalManifest {
                     Logger.info("打开安装链接: itms-services://?action=download-manifest&url=<本地HTTP manifest>")
-                    Logger.info("本地 manifest: \(finalManifestURL.absoluteString) (fallback)")
+                    Logger.info("本地 manifest: \(finalManifestURL.absoluteString)")
                 } else {
                     Logger.info("打开安装链接: itms-services://?action=download-manifest&url=<公网HTTPS manifest>")
                     Logger.info("公网 manifest: \(finalManifestURL.absoluteString)")
@@ -157,6 +161,7 @@ final class Installer: Installing {
             if serverStarted {
                 LocalInstallServer.shared.stop()
             }
+            ExternalDeliveryJournal.record("安装准备失败：\(error.localizedDescription)", level: .error)
             Logger.error("本地安装失败: \(error.localizedDescription)")
             AppState.shared.showToast("安装失败：\(error.localizedDescription)")
         }
@@ -237,14 +242,39 @@ final class Installer: Installing {
     /// 再返回本地 http URL（http://127.0.0.1:port/manifest.plist），确保 itms-services 打开前已缓存。
     /// - Parameters: baseURL 为 LocalInstallServer.start 返回的 http baseURL（含端口）
     private func generateLocalManifestURL(
-        bundleID: String, name: String, version: String, payloadURL: URL, baseURL: URL
-    ) -> URL? {
+        verify: Bool, bundleID: String, name: String, version: String, payloadURL: URL, baseURL: URL
+    ) throws -> URL? {
         let data = generateLocalManifestData(bundleID: bundleID, name: name, version: version, payloadURL: payloadURL)
         guard !data.isEmpty else { return nil }
         LocalInstallServer.shared.cacheManifest(data)
         let manifestURL = baseURL.appendingPathComponent("manifest.plist")
         Logger.info("本地 manifest 已生成并缓存: \(data.count) 字节 -> \(manifestURL.absoluteString)")
+        if verify {
+            guard Self.verifyManifest(manifestURL, expected: data) else {
+                throw AppError.installFailed("本机清单自检失败，尚未交给 iOS")
+            }
+            ExternalDeliveryJournal.record("本机清单自检通过，等待 iOS 请求清单", level: .ok)
+        }
         return manifestURL
+    }
+
+    // 在安装后台队列读回完整清单，自检请求与系统请求分开记录。
+    static func verifyManifest(_ url: URL, expected: Data) -> Bool {
+        guard url.host == "127.0.0.1", !expected.isEmpty else { return false }
+        let config = URLSessionConfiguration.ephemeral
+        config.connectionProxyDictionary = [:]
+        config.urlCache = nil
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+        var request = URLRequest(url: url, timeoutInterval: 3)
+        request.setValue("1", forHTTPHeaderField: "X-IPA-Self-Test")
+        let success = DispatchSemaphore(value: 0)
+        session.dataTask(with: request) { data, response, error in
+            if error == nil, (response as? HTTPURLResponse)?.statusCode == 200, data == expected {
+                success.signal()
+            }
+        }.resume()
+        return success.wait(timeout: .now() + 3.5) == .success
     }
 
     private func stopServer() {

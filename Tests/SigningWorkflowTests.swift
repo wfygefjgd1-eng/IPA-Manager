@@ -196,10 +196,28 @@ final class SigningWorkflowTests: XCTestCase {
         }
     }
 
+    func testLocalInstallMode() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        XCTAssertTrue(Installer.useExternalManifest(localOnly: defaults.bool(forKey: Installer.localOnlyKey)) { true })
+        XCTAssertFalse(Installer.useExternalManifest(localOnly: false) { false })
+        defaults.set(true, forKey: Installer.localOnlyKey)
+        XCTAssertFalse(Installer.useExternalManifest(localOnly: defaults.bool(forKey: Installer.localOnlyKey)) {
+            XCTFail("本机模式不能探测公网")
+            return true
+        })
+        try await checkInstallTransfer(localOnly: true)
+    }
+
     func testInstallTransfer() async throws {
+        try await checkInstallTransfer(localOnly: false)
+    }
+
+    private func checkInstallTransfer(localOnly: Bool) async throws {
         let package = try fixture("device.ipa")
         let server = LocalInstallServer.shared
-        let base = try server.start(ipaLocalURL: package)
+        let base = try server.start(ipaLocalURL: package, localOnly: localOnly)
         defer { server.stop() }
         XCTAssertEqual(base.host, "127.0.0.1")
         let payload = base.appendingPathComponent("含 空格.ipa")
@@ -207,6 +225,9 @@ final class SigningWorkflowTests: XCTestCase {
         let manifest = Installer.shared.generateLocalManifestData(
             bundleID: info.bundleID, name: info.name, version: info.version, payloadURL: payload)
         server.cacheManifest(manifest)
+        if localOnly {
+            XCTAssertTrue(Installer.verifyManifest(base.appendingPathComponent("manifest.plist"), expected: manifest))
+        }
         let session = URLSession(configuration: .ephemeral)
         defer { session.invalidateAndCancel() }
         let (served, response) = try await session.data(from: base.appendingPathComponent("manifest.plist"))
@@ -215,7 +236,7 @@ final class SigningWorkflowTests: XCTestCase {
         let (contents, ipaResponse) = try await session.data(from: payload)
         XCTAssertEqual((ipaResponse as? HTTPURLResponse)?.statusCode, 200)
         XCTAssertEqual(contents, try Data(contentsOf: package))
-        try await checkDownload(from: payload, expected: contents)
+        if !localOnly { try await checkDownload(from: payload, expected: contents) }
     }
 
     /// 使用真实 URLSession 走下载、立即暂停/恢复、文件校验和删除，不调用系统安装器。

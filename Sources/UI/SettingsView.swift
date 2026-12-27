@@ -12,6 +12,7 @@ struct SettingsView: View {
     @AppStorage("setting_auto_return_home") private var autoReturnHomeAfterSigning = true
     /// 手动签名模式（默认关）：开启后允许在应用详情修改 Bundle ID（签名时生效），
     /// 且自动签名安装一条龙暂停，导入后改为打开详情页手动签名
+    @AppStorage(Installer.localOnlyKey) private var localOnly = false
     @AppStorage("setting_manual_signing_mode") private var manualSigningMode = false
 
     @State private var confirmClear = false
@@ -38,9 +39,16 @@ struct SettingsView: View {
                         rowLabel("签名后自动返回桌面", icon: "house.fill", tint: .indigo)
                     }
                     .accessibilityIdentifier("settings.home")
+                    Toggle(isOn: $localOnly) {
+                        rowLabel("仅本机安装（实验）", icon: "iphone", tint: .teal)
+                    }
+                    .accessibilityIdentifier("settings.localOnly")
                 } header: {
                     Text("签名与安装")
                 } footer: {
+                    Text(localOnly
+                         ? "清单和 IPA 均由本机提供，不请求外部清单服务。iOS 仍可能要求联网或拒绝 HTTP 清单。失败时可关闭后重试。"
+                         : "默认联网获取安装清单，IPA 留在本机。")
                     Text(manualSigningMode
                          ? "手动模式下可在应用详情修改 Bundle ID。自动签名已暂停，关闭手动模式后恢复所选设置。"
                          : "开启自动签名后，导入或下载完成时将自动签名并发起安装。使用手动模式可修改 Bundle ID。")

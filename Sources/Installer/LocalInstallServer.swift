@@ -194,7 +194,7 @@ final class LocalInstallServer {
         }
     }
 
-    func start(ipaLocalURL: URL) throws -> URL {
+    func start(ipaLocalURL: URL, localOnly: Bool = false) throws -> URL {
         try waitForPreviousInstallIdle()
 
         // 端口重试：49152-65535 与系统临时源端口同段，偶发 EADDRINUSE
@@ -203,7 +203,7 @@ final class LocalInstallServer {
         var lastDetail = "监听器未能在 \(Int(Timeouts.readyWait)) 秒内进入就绪状态"
         for attempt in 1...3 {
             do {
-                return try startOnce(ipaLocalURL: ipaLocalURL)
+                return try startOnce(ipaLocalURL: ipaLocalURL, localOnly: localOnly)
             } catch {
                 // 非 AppError（NWListener 初始化抛出的原始 NWError 等）同样计入重试
                 // 并统一包装，否则会穿透 3 次重试逻辑、把英文 POSIX 错误直接抛给上层
@@ -218,7 +218,7 @@ final class LocalInstallServer {
 
     /// 单次启动尝试（stop 旧会话 → 随机端口监听 → 等 ready → 探测 → 保活）。
     /// 抛出的 AppError 描述为具体原因（无"启动失败"前缀），由 start 统一包装。
-    private func startOnce(ipaLocalURL: URL) throws -> URL {
+    private func startOnce(ipaLocalURL: URL, localOnly: Bool) throws -> URL {
         // 先于入口 stop() 登记启动状态：从现在到 isRunning 置 true 之间是"启动中"
         // 窗口，必须让并发安装的"等空闲"判定看到忙（详见 isStarting 注释）。
         // defer 复位覆盖全部退出路径（就绪成功 / ready 超时抛错 / 异常），且在
@@ -228,19 +228,16 @@ final class LocalInstallServer {
         stop()
 
         let port = UInt16.random(in: 49152...65535)
-        // SECURITY: 默认监听全部接口（0.0.0.0:port，.init(rawValue:) 即 unspecified）
-        // 以便 SpringBoard 经任意本地路由可达；明文 HTTP 是本地安装器（AltStore/Feather/Esign）
-        // 的标准，127.0.0.1/局域网流量不出设备。更安全的替代方案是显式仅绑定回环：
-        //   let endpoint = NWEndpoint.hostPort(host: NWEndpoint.Host("127.0.0.1"), port: NWEndpoint.Port(rawValue: port)!)
-        //   let listener = try NWListener(using: parameters, on: endpoint)
-        // 或 parameters.requiredLocalEndpoint = NWEndpoint.hostPort(host: "127.0.0.1", port: ...)
-        // 当前保留全接口监听以兼容历史链路，但 manifest 的 fetchurl 固定 127.0.0.1，
-        // 避免将 pdp_ip0/utun 等蜂窝地址广泛暴露。
-        // 不用 https：iPhone Distribution 证书 EKU 缺 serverAuth，系统会拒绝 TLS 握手。
         let parameters = NWParameters.tcp
         parameters.allowLocalEndpointReuse = true
-
-        let listener = try NWListener(using: parameters, on: .init(rawValue: port)!)
+        let endpointPort = NWEndpoint.Port(rawValue: port)!
+        let listener: NWListener
+        if localOnly {
+            parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: endpointPort)
+            listener = try NWListener(using: parameters)
+        } else {
+            listener = try NWListener(using: parameters, on: endpointPort)
+        }
         // 状态写入收敛到服务器串行队列（先登记再 start：并发 stop() 随时可以取消它）
         ServerQueue.shared.queue.sync {
             self.listener = listener
@@ -312,7 +309,7 @@ final class LocalInstallServer {
         // fetchurl 固定使用 127.0.0.1：回环对本机监听器必然可达（同设备 loopback
         // 不经外部路由，不受 Wi-Fi/VPN/蜂窝接口变化影响），且不会把蜂窝 CGNAT /
         // utun 地址暴露进 manifest。
-        let candidates: [String] = ["127.0.0.1"] + Array(Self.allLocalIPAddresses().prefix(2))
+        let candidates: [String] = localOnly ? ["127.0.0.1"] : ["127.0.0.1"] + Array(Self.allLocalIPAddresses().prefix(2))
         let holder = ProbeHolder()
         let probeSemaphore = DispatchSemaphore(value: 0)
         Task {
@@ -335,6 +332,7 @@ final class LocalInstallServer {
         // 让进程不被挂起，SpringBoard 才能连上本地服务器下载 manifest/ipa 。
         BackgroundAudioKeepAlive.shared.start()
 
+        if localOnly { return baseURL }
         Task { [weak self] in
             // 自检只报告可达性，不再要求用户改网络：manifest 走公网 HTTPS（palera.in），
             // 回环 127.0.0.1 在任何网络（蜂窝/VPN 代理）下都对本机可达，
@@ -514,7 +512,9 @@ final class LocalInstallServer {
         if path == "/manifest.plist" {
             let manifest = manifestData ?? Data()
             Logger.info("响应 manifest.plist: \(manifest.count) 字节")
-            ExternalDeliveryJournal.record("SpringBoard 已拉取 manifest.plist（弹窗即将出现）", level: .ok)
+            if !request.lowercased().contains("\r\nx-ipa-self-test:") {
+                ExternalDeliveryJournal.record("收到安装清单请求，等待 IPA 请求", level: .ok)
+            }
             let response = httpResponse(status: 200, contentType: "application/xml", body: manifest)
             sendAndClose(response, connection: connection)
         } else if path.hasSuffix(".ipa") {

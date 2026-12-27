@@ -353,6 +353,14 @@ final class AppNavigationTests: XCTestCase {
         XCTAssertEqual(manual.value as? String, before)
         XCTAssertEqual(automatic.value as? String, automaticBefore)
         XCTAssertTrue(app.switches["settings.home"].firstMatch.exists)
+        let local = app.switches["settings.localOnly"].firstMatch
+        XCTAssertEqual(local.value as? String, "0")
+        let toggle = local.coordinate(withNormalizedOffset: CGVector(dx: 0.91, dy: 0.5))
+        toggle.tap()
+        XCTAssertEqual(local.value as? String, "1")
+        toggle.tap()
+        XCTAssertEqual(local.value as? String, "0")
+        if !app.buttons["settings.clear"].isHittable { app.swipeUp() }
         app.buttons["settings.clear"].tap()
         XCTAssertTrue(app.buttons["清除缓存"].waitForExistence(timeout: 5))
         app.buttons["取消"].tap()
