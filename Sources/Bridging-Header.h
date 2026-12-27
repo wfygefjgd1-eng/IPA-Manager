@@ -2,5 +2,6 @@
 #define IPA_GAN_BRIDGING_HEADER_H
 
 #include "zsign_bridge.h"
+#include "Installer/LoopbackCertificate.h"
 
 #endif /* IPA_GAN_BRIDGING_HEADER_H */

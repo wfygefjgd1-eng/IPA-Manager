@@ -358,6 +358,7 @@ final class AppNavigationTests: XCTestCase {
         let toggle = local.coordinate(withNormalizedOffset: CGVector(dx: 0.91, dy: 0.5))
         toggle.tap()
         XCTAssertEqual(local.value as? String, "1")
+        XCTAssertTrue(app.buttons["settings.exportTLS"].waitForExistence(timeout: 3))
         toggle.tap()
         XCTAssertEqual(local.value as? String, "0")
         if !app.buttons["settings.clear"].isHittable { app.swipeUp() }

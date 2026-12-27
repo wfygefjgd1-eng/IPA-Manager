@@ -1,5 +1,6 @@
 import Foundation
 import Network
+import Security
 import Darwin
 
 final class LocalInstallServer {
@@ -201,7 +202,7 @@ final class LocalInstallServer {
         }
     }
 
-    func start(ipaLocalURL: URL, localOnly: Bool = false) throws -> URL {
+    func start(ipaLocalURL: URL, localOnly: Bool = false, tlsIdentity: SecIdentity? = nil) throws -> URL {
         try waitForPreviousInstallIdle()
         defer { ServerQueue.shared.queue.sync { isStarting = false } }
 
@@ -211,7 +212,7 @@ final class LocalInstallServer {
         var lastDetail = "监听器未能在 \(Int(Timeouts.readyWait)) 秒内进入就绪状态"
         for attempt in 1...3 {
             do {
-                return try startOnce(ipaLocalURL: ipaLocalURL, localOnly: localOnly)
+                return try startOnce(ipaLocalURL: ipaLocalURL, localOnly: localOnly || tlsIdentity != nil, tlsIdentity: tlsIdentity)
             } catch {
                 // 非 AppError（NWListener 初始化抛出的原始 NWError 等）同样计入重试
                 // 并统一包装，否则会穿透 3 次重试逻辑、把英文 POSIX 错误直接抛给上层
@@ -226,11 +227,21 @@ final class LocalInstallServer {
 
     /// 单次启动尝试（stop 旧会话 → 随机端口监听 → 等 ready → 探测 → 保活）。
     /// 抛出的 AppError 描述为具体原因（无"启动失败"前缀），由 start 统一包装。
-    private func startOnce(ipaLocalURL: URL, localOnly: Bool) throws -> URL {
+    private func startOnce(ipaLocalURL: URL, localOnly: Bool, tlsIdentity: SecIdentity?) throws -> URL {
         stop()
 
         let port = UInt16.random(in: 49152...65535)
-        let parameters = NWParameters.tcp
+        let parameters: NWParameters
+        if let tlsIdentity {
+            guard let identity = sec_identity_create(tlsIdentity) else {
+                throw AppError.installFailed("无法配置本机 HTTPS 身份")
+            }
+            let tls = NWProtocolTLS.Options()
+            sec_protocol_options_set_local_identity(tls.securityProtocolOptions, identity)
+            parameters = NWParameters(tls: tls, tcp: NWProtocolTCP.Options())
+        } else {
+            parameters = .tcp
+        }
         parameters.allowLocalEndpointReuse = true
         let endpointPort = NWEndpoint.Port(rawValue: port)!
         let listener: NWListener
@@ -311,25 +322,28 @@ final class LocalInstallServer {
         // fetchurl 固定使用 127.0.0.1：回环对本机监听器必然可达（同设备 loopback
         // 不经外部路由，不受 Wi-Fi/VPN/蜂窝接口变化影响），且不会把蜂窝 CGNAT /
         // utun 地址暴露进 manifest。
-        let candidates: [String] = localOnly ? ["127.0.0.1"] : ["127.0.0.1"] + Array(Self.allLocalIPAddresses().prefix(2))
-        let holder = ProbeHolder()
-        let probeSemaphore = DispatchSemaphore(value: 0)
-        Task {
-            let logs = await Self.probeCandidatesConcurrently(candidates: candidates, port: port)
-            holder.logs = logs
-            probeSemaphore.signal()
+        var probeLogs = ["HTTPS 将在生成清单后自检"]
+        if tlsIdentity == nil {
+            let candidates: [String] = localOnly ? ["127.0.0.1"] : ["127.0.0.1"] + Array(Self.allLocalIPAddresses().prefix(2))
+            let holder = ProbeHolder()
+            let probeSemaphore = DispatchSemaphore(value: 0)
+            Task {
+                let logs = await Self.probeCandidatesConcurrently(candidates: candidates, port: port)
+                holder.logs = logs
+                probeSemaphore.signal()
+            }
+            _ = probeSemaphore.wait(timeout: .now() + 0.8)
+            probeLogs = holder.logs.isEmpty ? candidates.map { "\($0) -> 未探测" } : holder.logs
         }
-        _ = probeSemaphore.wait(timeout: .now() + 0.8)
-        let probeLogs = holder.logs.isEmpty ? candidates.map { "\($0) -> 未探测" } : holder.logs
-
+        let scheme = tlsIdentity == nil ? "http" : "https"
         let host = "127.0.0.1"
-        let baseURL = URL(string: "http://\(host):\(port)")!
+        let baseURL = URL(string: "\(scheme)://\(host):\(port)")!
         ServerQueue.shared.queue.sync {
             self.lastBaseURL = baseURL
             self.isRunning = true
             self.startedDate = Date()
         }
-        Logger.info("本地安装服务器已启动: \(host):\(port) (协议=HTTP明文) | 候选探测: \(probeLogs.joined(separator: ", "))")
+        Logger.info("本地安装服务器已启动: \(host):\(port) (协议=\(scheme)) | 候选探测: \(probeLogs.joined(separator: ", "))")
         // itms-services 打开后 App 将立即退到后台：启动静音音频保活，
         // 让进程不被挂起，SpringBoard 才能连上本地服务器下载 manifest/ipa 。
         BackgroundAudioKeepAlive.shared.start()

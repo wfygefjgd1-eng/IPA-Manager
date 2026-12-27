@@ -15,6 +15,7 @@ struct SettingsView: View {
     @AppStorage(Installer.localOnlyKey) private var localOnly = false
     @AppStorage("setting_manual_signing_mode") private var manualSigningMode = false
 
+    @State private var preparingTLS = false
     @State private var confirmClear = false
 
     var body: some View {
@@ -43,11 +44,19 @@ struct SettingsView: View {
                         rowLabel("仅本机安装（实验）", icon: "iphone", tint: .teal)
                     }
                     .accessibilityIdentifier("settings.localOnly")
+                    if localOnly {
+                        Button(action: exportTLSProfile) {
+                            rowLabel(preparingTLS ? "正在准备…" : "导出本机 HTTPS 描述文件",
+                                     icon: "lock.shield", tint: .teal)
+                        }
+                        .disabled(preparingTLS)
+                        .accessibilityIdentifier("settings.exportTLS")
+                    }
                 } header: {
                     Text("签名与安装")
                 } footer: {
                     Text(localOnly
-                         ? "清单和 IPA 均由本机提供，不请求外部清单服务。iOS 仍可能要求联网或拒绝 HTTP 清单。失败时可关闭后重试。"
+                         ? "清单和 IPA 均通过本机 HTTPS 提供。iOS 仍可能要求联网。\n① 导出到「文件」并打开，前往系统设置安装描述文件。\n② 在通用 → 关于本机 → 证书信任设置中信任 IPA GaN Loopback Test CA。\n根证书信任影响全系统。仅安装本机生成的文件，测试后请在通用 → VPN 与设备管理中移除。证书有效期 30 天。"
                          : "默认联网获取安装清单，IPA 留在本机。")
                     Text(manualSigningMode
                          ? "手动模式下可在应用详情修改 Bundle ID。自动签名已暂停，关闭手动模式后恢复所选设置。"
@@ -93,6 +102,24 @@ struct SettingsView: View {
             // 之前表现为“第一次点击分享是空白的，要返回再点才弹出”。
             .sheet(item: $shareItem) { item in
                 ShareSheet(items: [item.url])
+            }
+        }
+    }
+
+    private func exportTLSProfile() {
+        preparingTLS = true
+        Task {
+            defer { preparingTLS = false }
+            do {
+                let url = try await Task.detached(priority: .userInitiated) {
+                    let data = try LoopbackTLS.load(provision: true).profile()
+                    let file = FileManager.default.temporaryDirectory.appendingPathComponent("IPA-GaN-HTTPS.mobileconfig")
+                    try data.write(to: file, options: .atomic)
+                    return file
+                }.value
+                shareItem = ShareItem(url: url)
+            } catch {
+                reportError = error.localizedDescription
             }
         }
     }

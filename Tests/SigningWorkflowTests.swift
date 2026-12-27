@@ -304,3 +304,50 @@ final class SigningWorkflowTests: XCTestCase {
         XCTFail("下载任务持久化状态不匹配 \(String(describing: status))")
     }
 }
+
+// Simulator only. Trust exactly the throwaway root from this test, retaining hostname validation.
+private final class TestLoopbackTrust: NSObject, URLSessionDelegate, @unchecked Sendable {
+    let root: SecCertificate
+    init(root: SecCertificate) { self.root = root }
+
+    func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
+                    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        guard challenge.protectionSpace.host == "127.0.0.1",
+              let trust = challenge.protectionSpace.serverTrust,
+              SecTrustSetAnchorCertificates(trust, [root] as CFArray) == errSecSuccess,
+              SecTrustSetAnchorCertificatesOnly(trust, true) == errSecSuccess,
+              SecTrustEvaluateWithError(trust, nil) else {
+            completionHandler(.cancelAuthenticationChallenge, nil)
+            return
+        }
+        completionHandler(.useCredential, URLCredential(trust: trust))
+    }
+}
+
+extension SigningWorkflowTests {
+    func testLoopbackHTTPS() async throws {
+        let credentials = try LoopbackTLS.generate()
+        let profile = try PropertyListSerialization.propertyList(from: credentials.profile(), format: nil)
+        let payloads = try XCTUnwrap((profile as? [String: Any])?["PayloadContent"] as? [[String: Any]])
+        XCTAssertEqual(payloads.count, 1)
+        XCTAssertEqual(payloads.first?["PayloadType"] as? String, "com.apple.security.root")
+        XCTAssertEqual(payloads.first?["PayloadContent"] as? Data, credentials.root)
+        let root = try XCTUnwrap(SecCertificateCreateWithData(nil, credentials.root as CFData))
+        let server = LocalInstallServer.shared
+        let package = try fixture("device.ipa")
+        let base = try server.start(ipaLocalURL: package, tlsIdentity: credentials.identity())
+        defer { server.stop() }
+        XCTAssertEqual(base.scheme, "https")
+        XCTAssertEqual(base.host, "127.0.0.1")
+        let payload = base.appendingPathComponent("device.ipa")
+        let manifest = Installer.shared.generateLocalManifestData(
+            bundleID: "com.example.test", name: "Example", version: "1", payloadURL: payload)
+        server.cacheManifest(manifest)
+        let session = URLSession(configuration: .ephemeral, delegate: TestLoopbackTrust(root: root), delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+        let (xml, _) = try await session.data(from: base.appendingPathComponent("manifest.plist"))
+        XCTAssertEqual(xml, manifest)
+        let (ipa, _) = try await session.data(from: payload)
+        XCTAssertEqual(ipa, try Data(contentsOf: package))
+    }
+}

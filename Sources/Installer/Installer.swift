@@ -51,8 +51,9 @@ final class Installer: Installing {
             // 只能靠这条链路定位——open 是否受理、SpringBoard 是否来拉取、传输
             // 是否完成，任何一环断了报告直接可见
             ExternalDeliveryJournal.record("安装流程开始: \(ipaURL.lastPathComponent)")
-            ExternalDeliveryJournal.record(localOnly ? "仅本机安装：跳过外部清单服务" : "联网优先安装")
-            let baseURL = try LocalInstallServer.shared.start(ipaLocalURL: ipaURL, localOnly: localOnly)
+            ExternalDeliveryJournal.record(localOnly ? "仅本机 HTTPS 安装：跳过外部清单服务" : "联网优先安装")
+            let identity = localOnly ? try LoopbackTLS.load().identity() : nil
+            let baseURL = try LocalInstallServer.shared.start(ipaLocalURL: ipaURL, tlsIdentity: identity)
             serverStarted = true
 
             // 解析安装元数据（bundle-identifier / 名称 / 版本）。
@@ -129,7 +130,7 @@ final class Installer: Installing {
 
             DispatchQueue.main.async { [weak self] in
                 if usesLocalManifest {
-                    Logger.info("打开安装链接: itms-services://?action=download-manifest&url=<本地HTTP manifest>")
+                    Logger.info("打开安装链接: itms-services://?action=download-manifest&url=<本地 manifest>")
                     Logger.info("本地 manifest: \(finalManifestURL.absoluteString)")
                 } else {
                     Logger.info("打开安装链接: itms-services://?action=download-manifest&url=<公网HTTPS manifest>")
@@ -251,9 +252,9 @@ final class Installer: Installing {
         Logger.info("本地 manifest 已生成并缓存: \(data.count) 字节 -> \(manifestURL.absoluteString)")
         if verify {
             guard Self.verifyManifest(manifestURL, expected: data) else {
-                throw AppError.installFailed("本机清单自检失败，尚未交给 iOS")
+                throw AppError.installFailed("本机 HTTPS 自检失败，请检查系统证书信任设置")
             }
-            ExternalDeliveryJournal.record("本机清单自检通过，等待 iOS 请求清单", level: .ok)
+            ExternalDeliveryJournal.record("本机 HTTPS 清单自检通过，等待 iOS 请求清单", level: .ok)
         }
         return manifestURL
     }
@@ -270,6 +271,9 @@ final class Installer: Installing {
         request.setValue("1", forHTTPHeaderField: "X-IPA-Self-Test")
         let success = DispatchSemaphore(value: 0)
         session.dataTask(with: request) { data, response, error in
+            if let error {
+                ExternalDeliveryJournal.record("本机清单自检错误（\((error as NSError).code)）\(error.localizedDescription)", level: .error)
+            }
             if error == nil, (response as? HTTPURLResponse)?.statusCode == 200, data == expected {
                 success.signal()
             }
