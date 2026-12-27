@@ -17,7 +17,7 @@ concurrency:
 
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -48,8 +48,8 @@ jobs:
 
       - name: Set up Xcode and XcodeGen
         run: |
-          echo "Apple Silicon host $(uname -m)"
-          test "$(uname -m)" = arm64
+          echo "Intel trial host $(uname -m)"
+          test "$(uname -m)" = x86_64
           xcodebuild -version
           # 直接使用固定版本的通用二进制，避免每次构建都更新 Homebrew。
           cd "$RUNNER_TEMP"
