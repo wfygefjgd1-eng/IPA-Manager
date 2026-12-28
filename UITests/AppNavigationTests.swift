@@ -362,18 +362,24 @@ final class AppNavigationTests: XCTestCase {
         let dns = app.switches["settings.independentDNS"].firstMatch
         XCTAssertEqual(dns.value as? String, "0")
         dns.coordinate(withNormalizedOffset: CGVector(dx: 0.91, dy: 0.5)).tap()
+        XCTAssertEqual(dns.value as? String, "1")
         let check = app.buttons["settings.checkProfiles"]
         XCTAssertTrue(check.waitForExistence(timeout: 5))
         XCTAssertEqual(app.buttons.matching(identifier: "settings.checkProfiles").count, 1)
         if !check.isHittable { app.swipeUp() }
+        XCTAssertTrue((check.value as? String)?.contains("独立 DNS · 待检查") == true, check.debugDescription)
         check.tap()
-        let https = app.staticTexts["settings.httpsStatus"]
-        let resolution = app.staticTexts["settings.dnsStatus"]
-        let verified = expectation(for: NSPredicate(format: "label CONTAINS %@", "已验证 .local"),
-                                   evaluatedWith: resolution)
-        wait(for: [verified], timeout: 25)
-        XCTAssertTrue(https.label.contains("Local Test CA"), https.label)
+        let completed = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value CONTAINS %@ AND NOT (value CONTAINS %@)", "独立 DNS", "待检查"),
+            object: check)
+        let result = XCTWaiter.wait(for: [completed], timeout: 25)
         capture("LocalInstall")
+        let status = try XCTUnwrap(check.value as? String)
+        print("Profile check result: \(status)")
+        XCTAssertEqual(result, .completed, status)
+        XCTAssertTrue(status.contains("HTTPS · 请导出并信任 Local Test CA"), status)
+        XCTAssertTrue(status.contains("独立 DNS · 已验证 .local 注册和本机解析"), status)
+        XCTAssertTrue(check.isEnabled)
         if !local.isHittable { app.swipeDown() }
         toggle.tap()
         XCTAssertEqual(local.value as? String, "0")

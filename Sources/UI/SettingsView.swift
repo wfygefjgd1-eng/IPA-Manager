@@ -65,32 +65,7 @@ struct SettingsView: View {
                         }
                         .disabled(preparingTLS)
                         .accessibilityIdentifier("settings.exportTLS")
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("HTTPS · " + (profileResult?.0 ?? "待检查"))
-                                .accessibilityIdentifier("settings.httpsStatus")
-                            Text("独立 DNS · " + (independentDNS ? profileResult?.1 ?? "待检查" : "未启用"))
-                                .accessibilityIdentifier("settings.dnsStatus")
-                            Button(checkingProfiles ? "正在检查…" : "重新检查") {
-                                checkingProfiles = true
-                                profileResult = nil
-                                let dns = independentDNS
-                                DispatchQueue.global(qos: .utility).async {
-                                    let status = LoopbackTLS.profileStatus(dns: dns)
-                                    ExternalDeliveryJournal.record("HTTPS " + status.0 + "，独立 DNS " + status.1)
-                                    DispatchQueue.main.async {
-                                        if localOnly && independentDNS == dns { profileResult = status }
-                                        checkingProfiles = false
-                                    }
-                                }
-                            }
-                            .buttonStyle(.borderless)
-                            .disabled(checkingProfiles || preparingTLS)
-                            .accessibilityIdentifier("settings.checkProfiles")
-                        }
-                        .font(.subheadline)
-                        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
-                            profileResult = nil
-                        }
+                        profileCheckButton
                     }
                 } header: {
                     Text("签名与安装")
@@ -146,6 +121,48 @@ struct SettingsView: View {
             // 之前表现为“第一次点击分享是空白的，要返回再点才弹出”。
             .sheet(item: $shareItem) { item in
                 ShareSheet(items: [item.url])
+            }
+        }
+    }
+
+    // 在 List 内把状态和动作放到同一个可访问控件中，避免系统将两行结果合并进其他行。
+    private var profileCheckButton: some View {
+        let https = "HTTPS · " + (profileResult?.0 ?? "待检查")
+        let dns = "独立 DNS · " + (independentDNS ? profileResult?.1 ?? "待检查" : "未启用")
+        let action = checkingProfiles ? "正在检查…" : "重新检查"
+        return Button(action: checkProfiles) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(https).foregroundStyle(.primary)
+                Text(dns).foregroundStyle(.primary)
+                Text(action).foregroundStyle(Color.accentColor)
+            }
+            .font(.subheadline)
+            .multilineTextAlignment(.leading)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(checkingProfiles || preparingTLS)
+        .accessibilityLabel(Text(action))
+        .accessibilityValue(Text(https + "，" + dns))
+        .accessibilityIdentifier("settings.checkProfiles")
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            profileResult = nil
+        }
+    }
+
+    private func checkProfiles() {
+        guard !checkingProfiles, !preparingTLS else { return }
+        checkingProfiles = true
+        profileResult = nil
+        let dns = independentDNS
+        DispatchQueue.global(qos: .utility).async {
+            let status = LoopbackTLS.profileStatus(dns: dns)
+            ExternalDeliveryJournal.record("HTTPS " + status.0 + "，独立 DNS " + status.1)
+            DispatchQueue.main.async {
+                if localOnly && independentDNS == dns { profileResult = status }
+                checkingProfiles = false
             }
         }
     }

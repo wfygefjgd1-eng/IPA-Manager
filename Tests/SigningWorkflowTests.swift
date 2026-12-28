@@ -540,6 +540,23 @@ extension SigningWorkflowTests {
 }
 
 extension SigningWorkflowTests {
+    func testLocalProfileStatus() async throws {
+        let defaults = UserDefaults.standard
+        let original = [Installer.localOnlyKey, InstallDNS.key].map { ($0, defaults.object(forKey: $0)) }
+        defer {
+            for (key, value) in original { defaults.set(value, forKey: key) }
+            InstallDNS.stop()
+        }
+        defaults.set(true, forKey: Installer.localOnlyKey)
+        defaults.set(false, forKey: InstallDNS.key)
+        XCTAssertEqual(LoopbackTLS.profileStatus(dns: false).1, "未启用")
+        defaults.set(true, forKey: InstallDNS.key)
+        // 模拟器未导出或信任本机 CA，证书未就绪也要真正检查本机 DNS。
+        let result = LoopbackTLS.profileStatus(dns: true)
+        XCTAssertEqual(result.0, "请导出并信任 Local Test CA")
+        XCTAssertEqual(result.1, "已验证 .local 注册和本机解析")
+    }
+
     func testIndependentDNS() async throws {
         let credentials = try LoopbackTLS.generate(local: true)
         let root = try XCTUnwrap(SecCertificateCreateWithData(nil, credentials.root as CFData))

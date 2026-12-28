@@ -4,7 +4,7 @@ set -euo pipefail
 log=$(mktemp)
 trap 'rm -f "$log"' EXIT
 if ! xcodebuild -project "IPA GaN.xcodeproj" -scheme "IPA GaN" "$@" 2>&1 | tee "$log"; then
-  grep -Ei 'error:|undefined symbols|library not found|failed to resolve|could not resolve|test case .*failed|failed to launch|fatal error|>>> (Unknown issuer|Build .*failed|Failed to)' "$log" | head -n 14 | while IFS= read -r line; do
+  grep -Ei 'error:|undefined symbols|library not found|failed to resolve|could not resolve|test case .* failed \(|failed to launch|fatal error|>>> (Unknown issuer|Build .*failed|Failed to)' "$log" | head -n 14 | while IFS= read -r line; do
     printf '::error::%s\n' "${line//%/%25}"
   done
   exit 1
@@ -28,7 +28,7 @@ if [[ "${!#}" == test ]]; then
     testDeviceIPASigningWithExtensions testLocalInstallMode testRetryAfterUnclaimedLocalManifest \
     testInstallSessionRoutes testTransferRetryReleasesServer testHTTPErrorDoesNotTriggerImport \
     testInstallTransfer testInstallAudioMixing testLoopbackHTTPS \
-    testIndependentDNS testMixed214And218Data testCompletedDownloadSurvivesContainerChange \
+    testLocalProfileStatus testIndependentDNS testMixed214And218Data testCompletedDownloadSurvivesContainerChange \
     testDownloadProgressIsRowLocal testHomeTabsAndAbout testManualBookmarkFromPlus \
     testSaveBuiltInBookmarkAndRelaunch testShortcutsBookmarksAndSigningPreferences; do
     grep -E "Test Case .*${case_name}.* passed" "$log" >/dev/null || {

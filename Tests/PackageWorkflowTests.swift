@@ -265,7 +265,7 @@ final class PackageWorkflowTests: XCTestCase {
         XCTAssertTrue(ImportTaskStore.create(task, containers: groups))
         XCTAssertEqual(ImportTaskStore.scanClaimableTasks(containers: groups).count, 1)
         let fallback = [groups[1]]
-        let claimed = try IncomingFileScanner.scanAndClaim(containers: fallback)
+        let claimed = IncomingFileScanner.scanAndClaim(containers: fallback)
         XCTAssertEqual(claimed.count, 1)
         let copy = try XCTUnwrap(claimed.first)
         XCTAssertEqual(copy.task.id, task.id)
