@@ -359,6 +359,10 @@ final class AppNavigationTests: XCTestCase {
         toggle.tap()
         XCTAssertEqual(local.value as? String, "1")
         XCTAssertTrue(app.buttons["settings.exportTLS"].waitForExistence(timeout: 3))
+        let dns = app.switches["settings.independentDNS"].firstMatch
+        XCTAssertEqual(dns.value as? String, "0")
+        dns.coordinate(withNormalizedOffset: CGVector(dx: 0.91, dy: 0.5)).tap()
+        XCTAssertTrue(app.buttons["settings.exportDNS"].waitForExistence(timeout: 3))
         toggle.tap()
         XCTAssertEqual(local.value as? String, "0")
         if !app.buttons["settings.clear"].isHittable { app.swipeUp() }

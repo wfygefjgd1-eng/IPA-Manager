@@ -12,6 +12,7 @@ struct SettingsView: View {
     @AppStorage("setting_auto_return_home") private var autoReturnHomeAfterSigning = true
     /// 手动签名模式（默认关）：开启后允许在应用详情修改 Bundle ID（签名时生效），
     /// 且自动签名安装一条龙暂停，导入后改为打开详情页手动签名
+    @AppStorage(InstallDNS.key) private var independentDNS = false
     @AppStorage(Installer.localOnlyKey) private var localOnly = false
     @AppStorage("setting_manual_signing_mode") private var manualSigningMode = false
 
@@ -44,17 +45,37 @@ struct SettingsView: View {
                         rowLabel("仅本机安装（实验）", icon: "iphone", tint: .teal)
                     }
                     .accessibilityIdentifier("settings.localOnly")
+                    .onChange(of: localOnly) { enabled in
+                        if !enabled { independentDNS = false }
+                        InstallDNS.refresh()
+                    }
                     if localOnly {
+                        Toggle(isOn: $independentDNS) {
+                            rowLabel("独立 DNS（实验）", icon: "network", tint: .teal)
+                        }
+                        .padding(.leading, 20)
+                        .accessibilityIdentifier("settings.independentDNS")
+                        .onChange(of: independentDNS) { _ in InstallDNS.refresh() }
                         Button(action: exportTLSProfile) {
                             rowLabel(preparingTLS ? "正在准备…" : "导出本机 HTTPS 描述文件",
                                      icon: "lock.shield", tint: .teal)
                         }
                         .disabled(preparingTLS)
                         .accessibilityIdentifier("settings.exportTLS")
+                        if independentDNS {
+                            Button(action: exportDNSProfile) {
+                                rowLabel("导出独立 DNS 描述文件", icon: "doc.badge.gearshape", tint: .teal)
+                            }
+                            .disabled(preparingTLS)
+                            .accessibilityIdentifier("settings.exportDNS")
+                        }
                     }
                 } header: {
                     Text("签名与安装")
                 } footer: {
+                    if localOnly && independentDNS {
+                        Text("已信任 229 的 DNS Test CA 可直接沿用。安装独立 DNS 描述文件，在系统设置 → 通用 → VPN 与设备管理 → DNS 选 IPA GaN Local DNS。仅匹配安装域名及子域，飞行模式下能否使用需实测。关闭实验不会移除系统配置，切回 Loon 前请移除独立 DNS 描述文件。")
+                    }
                     Text(localOnly
                          ? "清单使用 ipa-gan.backloop.dev 回环域名，DNS 查询可能联网。IPA 留在本机。\n① 先移除旧的 IPA GaN HTTPS 或 Localhost 实验描述文件。将新版导出到「文件」并打开，前往系统设置安装描述文件。\n② 在通用 → 关于本机 → 证书信任设置中信任 IPA GaN DNS Test CA。\n根证书信任影响全系统。仅安装本机生成的文件，测试后请在通用 → VPN 与设备管理中移除。证书有效期 30 天。"
                          : "默认联网获取安装清单，IPA 留在本机。")
@@ -102,6 +123,26 @@ struct SettingsView: View {
             // 之前表现为“第一次点击分享是空白的，要返回再点才弹出”。
             .sheet(item: $shareItem) { item in
                 ShareSheet(items: [item.url])
+            }
+        }
+    }
+
+    private func exportDNSProfile() {
+        preparingTLS = true
+        Task {
+            defer { preparingTLS = false }
+            do {
+                let url = try await Task.detached(priority: .userInitiated) {
+                    let identity = try LoopbackTLS.load().identity()
+                    try InstallDNS.shared.start(identity)
+                    let file = FileManager.default.temporaryDirectory.appendingPathComponent("IPA-GaN-Local-DNS.mobileconfig")
+                    try InstallDNS.profile().write(to: file, options: .atomic)
+                    return file
+                }.value
+                if independentDNS && localOnly { shareItem = ShareItem(url: url) }
+                else { InstallDNS.refresh() }
+            } catch {
+                reportError = error.localizedDescription
             }
         }
     }

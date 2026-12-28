@@ -53,7 +53,19 @@ final class Installer: Installing {
             ExternalDeliveryJournal.record("安装流程开始: \(ipaURL.lastPathComponent)")
             ExternalDeliveryJournal.record(localOnly ? "公网域名回环 HTTPS 安装：跳过外部清单服务" : "联网优先安装")
             let identity = localOnly ? try LoopbackTLS.load().identity() : nil
-            if localOnly { try LoopbackDomain.checkResolution() }
+            if localOnly, let identity, InstallDNS.enabled {
+                try InstallDNS.shared.start(identity)
+                let before = InstallDNS.shared.replyCount
+                defer {
+                    let served = InstallDNS.shared.replyCount > before
+                    ExternalDeliveryJournal.record(served
+                        ? "独立 DNS 检查期间本机已应答"
+                        : "独立 DNS 检查期间未见新请求，可能使用缓存或其他解析器")
+                }
+                try LoopbackDomain.checkResolution()
+            } else if localOnly {
+                try LoopbackDomain.checkResolution()
+            }
             let baseURL = try LocalInstallServer.shared.start(ipaLocalURL: ipaURL, tlsIdentity: identity)
             serverStarted = true
 
