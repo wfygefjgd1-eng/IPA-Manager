@@ -540,7 +540,46 @@ extension SigningWorkflowTests {
 }
 
 extension SigningWorkflowTests {
+    func testDNSRegistrationDeadline() {
+        let callbacks = DispatchGroup()
+        var retries = 0
+        // 已结束的请求（包括系统明确拒绝）不可重新提交。
+        let complete = InstallDNS.waitForCallbacks(callbacks, retryAt: .now(), deadline: .now() + 1) {
+            retries += 1
+        }
+        XCTAssertEqual(complete, .success)
+        XCTAssertEqual(retries, 0)
+
+        callbacks.enter()
+        let reconnected = InstallDNS.waitForCallbacks(callbacks, retryAt: .now(), deadline: .now() + 1) {
+            retries += 1
+            callbacks.leave()
+        }
+        XCTAssertEqual(reconnected, .success)
+        XCTAssertEqual(retries, 1)
+
+        callbacks.enter()
+        defer { callbacks.leave() }
+        let stalled = InstallDNS.waitForCallbacks(callbacks, retryAt: .now(), deadline: .now() + .milliseconds(100)) {
+            retries += 1
+        }
+        XCTAssertEqual(stalled, .timedOut)
+        XCTAssertEqual(retries, 2)
+        let expired = InstallDNS.waitForCallbacks(callbacks, retryAt: .now() + 1, deadline: .now()) {
+            XCTFail("不能在截止时间后重连")
+        }
+        XCTAssertEqual(expired, .timedOut)
+    }
+
+    private func logDNSRegistration() {
+        for entry in ExternalDeliveryJournal.getEntries().suffix(18)
+            where entry.event.contains(".local") || entry.event.contains("回环 DNS") {
+            print("DNS-SD check: \(entry.event)")
+        }
+    }
+
     func testLocalProfileStatus() async throws {
+        defer { logDNSRegistration() }
         let defaults = UserDefaults.standard
         let original = [Installer.localOnlyKey, InstallDNS.key].map { ($0, defaults.object(forKey: $0)) }
         defer {
@@ -558,6 +597,7 @@ extension SigningWorkflowTests {
     }
 
     func testIndependentDNS() async throws {
+        defer { logDNSRegistration() }
         let credentials = try LoopbackTLS.generate(local: true)
         let root = try XCTUnwrap(SecCertificateCreateWithData(nil, credentials.root as CFData))
         let identity = try credentials.identity()

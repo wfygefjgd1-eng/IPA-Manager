@@ -28,7 +28,7 @@ if [[ "${!#}" == test ]]; then
     testDeviceIPASigningWithExtensions testLocalInstallMode testRetryAfterUnclaimedLocalManifest \
     testInstallSessionRoutes testTransferRetryReleasesServer testHTTPErrorDoesNotTriggerImport \
     testInstallTransfer testInstallAudioMixing testLoopbackHTTPS \
-    testLocalProfileStatus testIndependentDNS testMixed214And218Data testCompletedDownloadSurvivesContainerChange \
+    testDNSRegistrationDeadline testLocalProfileStatus testIndependentDNS testMixed214And218Data testCompletedDownloadSurvivesContainerChange \
     testDownloadProgressIsRowLocal testHomeTabsAndAbout testManualBookmarkFromPlus \
     testSaveBuiltInBookmarkAndRelaunch testShortcutsBookmarksAndSigningPreferences; do
     grep -E "Test Case .*${case_name}.* passed" "$log" >/dev/null || {

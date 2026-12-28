@@ -20,6 +20,8 @@ static void registered(DNSServiceRef ref, DNSRecordRef record, DNSServiceFlags f
     if (ready == 3) report(0);
 }
 
+int32_t gan_install_record_ready_mask(void) { return ready; }
+
 void gan_remove_install_record(void) {
     if (connection) DNSServiceRefDeallocate(connection);
     connection = NULL;
@@ -28,22 +30,26 @@ void gan_remove_install_record(void) {
     ready = failed = 0;
 }
 
-int32_t gan_register_install_record(dispatch_queue_t queue, void (*status)(int32_t)) {
+int32_t gan_register_install_record(dispatch_queue_t queue, int32_t retry, void (*status)(int32_t)) {
     gan_remove_install_record();
     DNSServiceRef ref = NULL;
     DNSServiceErrorType error = DNSServiceCreateConnection(&ref);
     if (error) return error;
     connection = ref;
     report = status;
-    error = DNSServiceSetDispatchQueue(ref, queue);
+    // A reconnect reasserts the same two fixed, local-only records. KnownUnique
+    // avoids waiting for new probes on a duplicate and retains conflict handling.
+    const DNSServiceFlags flags = retry ? kDNSServiceFlagsKnownUnique : kDNSServiceFlagsUnique;
     const uint8_t loopback6[16] = { [15] = 1 };
     const uint8_t address[] = {127,0,0,1};
-    if (!error) error = DNSServiceRegisterRecord(ref, &ipv4, kDNSServiceFlagsUnique,
+    if (!error) error = DNSServiceRegisterRecord(ref, &ipv4, flags,
         kDNSServiceInterfaceIndexLocalOnly, "ipa-gan-install.local.", kDNSServiceType_A,
         kDNSServiceClass_IN, sizeof(address), address, 10, registered, NULL);
-    if (!error) error = DNSServiceRegisterRecord(ref, &ipv6, kDNSServiceFlagsUnique,
+    if (!error) error = DNSServiceRegisterRecord(ref, &ipv6, flags,
         kDNSServiceInterfaceIndexLocalOnly, "ipa-gan-install.local.", kDNSServiceType_AAAA,
         kDNSServiceClass_IN, sizeof(loopback6), loopback6, 10, registered, NULL);
+    // Start event delivery only after both DNSRecordRef values are available.
+    if (!error) error = DNSServiceSetDispatchQueue(ref, queue);
     if (error) gan_remove_install_record();
     return error;
 }

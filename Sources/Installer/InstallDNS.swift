@@ -14,7 +14,8 @@ enum InstallDNS {
     private static var registration: DispatchGroup?
     private static let timedOut: Int32 = -1
     private static var generation = UUID()
-    private static var retried = false
+    private static var retriedDefunct = false
+    private static var retriedMissingCallback = false
 
     // Keep the name resolvable while iOS waits for confirmation or retries the IPA.
     private static var sessions = 0
@@ -50,6 +51,7 @@ enum InstallDNS {
     // 只在 DNS-SD 串行队列上创建、完成等待。所有并发检查共享同一次注册结果。
     private static func beginWaiting() {
         guard registration == nil else { return }
+        retriedMissingCallback = false
         let group = DispatchGroup()
         group.enter()
         registration = group
@@ -75,11 +77,11 @@ enum InstallDNS {
     }
 
     // Called on the DNS-SD queue. Never deallocate a connection inside its callback.
-    private static func register() {
+    private static func register(reconnecting: Bool = false) {
         generation = UUID()
         status = nil
         beginWaiting()
-        let code = gan_register_install_record(queue) { result in
+        let code = gan_register_install_record(queue, reconnecting ? 1 : 0) { result in
             InstallDNS.handleRegistration(result)
         }
         ExternalDeliveryJournal.record("本机 .local 双栈注册提交 " + String(code))
@@ -89,18 +91,18 @@ enum InstallDNS {
     private static func handleRegistration(_ result: Int32) {
         status = result
         ExternalDeliveryJournal.record("本机 .local 双栈注册回调 " + String(result))
-        guard result == -65569, sessions > 0, !retried else {
+        guard result == -65569, sessions > 0, !retriedDefunct else {
             endWaiting()
             return
         }
-        retried = true
+        retriedDefunct = true
         status = nil
         beginWaiting()
         let previous = generation
         queue.async {
             guard generation == previous, sessions > 0, token != nil else { return }
             ExternalDeliveryJournal.record("DNS-SD 连接失效，重新注册一次")
-            register()
+            register(reconnecting: true)
         }
     }
 
@@ -111,7 +113,7 @@ enum InstallDNS {
             let id = UUID()
             token = id
             if !pending && status != 0 {
-                retried = false
+                retriedDefunct = false
                 register()
             }
             queue.asyncAfter(deadline: .now() + 180) {
@@ -136,10 +138,26 @@ enum InstallDNS {
         throw AppError.installFailed("本机记录再次失效，请保持前台后重试")
     }
 
+    // 同步等待只发生在工作线程。重连沿用原等待组和截止时间，不能无限延长准备阶段。
+    static func waitForCallbacks(_ group: DispatchGroup, retryAt: DispatchTime,
+                                 deadline: DispatchTime, reconnect: () -> Void) -> DispatchTimeoutResult {
+        if group.wait(timeout: min(retryAt, deadline)) == .success { return .success }
+        if DispatchTime.now() < deadline { reconnect() }
+        return group.wait(timeout: deadline)
+    }
+
+    // 只在 DNS-SD 队列读取回调状态。
+    private static var missingFamilies: String {
+        switch gan_install_record_ready_mask() {
+        case 1: return "IPv6"
+        case 2: return "IPv4"
+        case 3: return "无"
+        default: return "IPv4、IPv6"
+        }
+    }
+
     private static func waitForRegistration() throws -> UUID {
-        // 模拟器冷启动或系统切换网络时，注册回调可能晚于三秒。等回调直接唤醒，
-        // 到期时在同一队列上再检查一次，避免把刚收到的成功结果改成超时。
-        let deadline = DispatchTime.now() + 6
+        let deadline = DispatchTime.now() + 8
         while true {
             let (id, code, active, pending) = queue.sync { (generation, status, token != nil, registration) }
             guard active else { throw AppError.installFailed("本机注册已取消") }
@@ -151,9 +169,20 @@ enum InstallDNS {
                 return id
             }
             guard let pending else { throw AppError.installFailed("本机注册已取消") }
-            if pending.wait(timeout: deadline) == .timedOut {
+            let outcome = waitForCallbacks(pending, retryAt: .now() + 2, deadline: deadline) {
+                queue.sync {
+                    // 并发检查共用等待组，只有首个超时的调用能重连。已收到的拒绝不重试。
+                    guard generation == id, registration === pending, status == nil, !retriedMissingCallback else { return }
+                    retriedMissingCallback = true
+                    ExternalDeliveryJournal.record("本机 .local 缺少 " + missingFamilies + " 注册回调，重新注册一次")
+                    register(reconnecting: true)
+                }
+            }
+            if outcome == .timedOut {
                 queue.sync {
                     guard registration === pending, status == nil else { return }
+                    ExternalDeliveryJournal.record("本机 .local 注册超时，未收到 " + missingFamilies + " 回调", level: .warning)
+                    gan_remove_install_record()
                     status = timedOut
                     endWaiting()
                 }
