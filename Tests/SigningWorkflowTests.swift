@@ -239,6 +239,16 @@ final class SigningWorkflowTests: XCTestCase {
         let base = try server.start(ipaLocalURL: package, localOnly: true, updatingSelf: true)
         defer { server.stop() }
         XCTAssertTrue(server.isInstallSessionActive(within: 600))
+        var probe = URLRequest(url: base.appendingPathComponent("update.ipa"))
+        probe.httpMethod = "HEAD"
+        let (body, response) = try await URLSession.shared.data(for: probe)
+        XCTAssertTrue(body.isEmpty)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        XCTAssertEqual((response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Length"),
+                       String(try Data(contentsOf: package).count))
+        // Let the normal EOF cleanup window elapse. HEAD must leave the listener running.
+        try await Task.sleep(nanoseconds: 2_500_000_000)
+        XCTAssertTrue(server.isInstallSessionActive(within: 600))
         let (data, _) = try await URLSession.shared.data(from: base.appendingPathComponent("update.ipa"))
         XCTAssertEqual(data, try Data(contentsOf: package))
         try await Task.sleep(nanoseconds: 500_000_000)
@@ -462,6 +472,10 @@ extension SigningWorkflowTests {
         let assets = try XCTUnwrap(items.first?["assets"] as? [[String: String]])
         let link = try XCTUnwrap(assets.first?["url"])
         XCTAssertEqual(link, asset.absoluteString)
+        var probe = URLRequest(url: asset)
+        probe.httpMethod = "HEAD"
+        let (_, response) = try await session.data(for: probe)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
         let (ipa, _) = try await session.data(from: XCTUnwrap(URL(string: link)))
         XCTAssertEqual(ipa, try Data(contentsOf: package))
     }

@@ -19,6 +19,8 @@ final class LocalInstallServer {
     private var manifestData: Data?
     private var localManifestOpenedAt: Date?
     private var receivedInstallRequest = false
+    private var receivedIPAHead = false
+    private var receivedIPAGet = false
     private var lastBaseURL: URL?
     /// 服务器是否处于运行状态（start 就绪到 stop 之间）：stop 的幂等判定与日志降噪
     private var isRunning = false
@@ -400,6 +402,13 @@ final class LocalInstallServer {
             lastActivityDate = date
             guard manifestData != nil else { return }
             localManifestOpenedAt = date
+            ServerQueue.shared.queue.asyncAfter(deadline: .now() + 15) { [weak self] in
+                guard let self, self.localManifestOpenedAt == date, self.receivedInstallRequest,
+                      !self.receivedIPAGet else { return }
+                ExternalDeliveryJournal.record(self.receivedIPAHead
+                    ? "打开安装链接 15 秒后仅收到 IPA HEAD，尚未收到 GET"
+                    : "打开安装链接 15 秒后仅收到清单请求，尚未收到 IPA HEAD 或 GET")
+            }
             ServerQueue.shared.queue.asyncAfter(deadline: .now() + 8) { [weak self] in
                 guard let self, self.localManifestOpenedAt == date,
                       self.canReplaceUnclaimedManifest(at: Date()) else { return }
@@ -452,6 +461,8 @@ final class LocalInstallServer {
         manifestData = nil
         localManifestOpenedAt = nil
         receivedInstallRequest = false
+        receivedIPAHead = false
+        receivedIPAGet = false
         lastActivityDate = nil
         lastBaseURL = nil
         isRunning = false
@@ -573,50 +584,58 @@ final class LocalInstallServer {
         // 无法判断 SpringBoard 是否真的连上了本地服务器、请求了哪个路径。
         Logger.info("本地服务器收到请求: \(path) (来自 \(connection.endpoint.debugDescription))")
 
+        let head = request.hasPrefix("HEAD ")
+        guard head || request.hasPrefix("GET ") else {
+            sendAndClose(Data("HTTP/1.1 405 Method Not Allowed\r\nAllow: GET, HEAD\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8), connection: connection)
+            return
+        }
         if path == "/manifest.plist" {
             let manifest = manifestData ?? Data()
             Logger.info("响应 manifest.plist: \(manifest.count) 字节")
-            if !request.lowercased().contains("\r\nx-ipa-self-test:") {
+            if !head && !request.lowercased().contains("\r\nx-ipa-self-test:") {
                 receivedInstallRequest = true
                 ExternalDeliveryJournal.record("收到安装清单请求，等待 IPA 请求", level: .ok)
             }
-            let response = httpResponse(status: 200, contentType: "application/xml", body: manifest)
+            let response = httpResponse(status: 200, contentType: "application/xml", body: manifest, head: head)
             sendAndClose(response, connection: connection)
         } else if path.hasSuffix(".ipa") {
             receivedInstallRequest = true
-            completedTransfer = nil
-            transferCompletedDate = nil
-            Logger.info("开始流式发送 IPA: \(servingIPA?.lastPathComponent ?? "unknown")")
-            if independentSession != nil {
-                let method = request.hasPrefix("HEAD ") ? "HEAD" : request.hasPrefix("GET ") ? "GET" : "其他"
-                let ranged = request.lowercased().contains("\r\nrange:")
-                ExternalDeliveryJournal.record("系统请求 IPA · " + method + (ranged ? " · 含 Range" : " · 无 Range"))
+            let ranged = request.lowercased().contains("\r\nrange:")
+            ExternalDeliveryJournal.record("系统请求 IPA · " + (head ? "HEAD" : "GET") + (ranged ? " · 含 Range" : " · 无 Range"))
+            if head {
+                receivedIPAHead = true
             } else {
-                ExternalDeliveryJournal.record("SpringBoard 开始拉取 IPA")
+                receivedIPAGet = true
+                completedTransfer = nil
+                transferCompletedDate = nil
+                Logger.info("开始流式发送 IPA: \(servingIPA?.lastPathComponent ?? "unknown")")
             }
-            streamIPA(connection: connection)
+            streamIPA(connection: connection, head: head)
         } else {
             Logger.info("未知路径 404: \(path)")
-            let response = httpResponse(status: 404, contentType: "text/plain", body: Data("Not found".utf8))
+            let response = httpResponse(status: 404, contentType: "text/plain", body: Data("Not found".utf8), head: head)
             sendAndClose(response, connection: connection)
         }
     }
 
     /// 分块流式发送 IPA，避免把整个文件读入内存（常见 IPA 数百 MB）
-    private func streamIPA(connection: NWConnection) {
+    private func streamIPA(connection: NWConnection, head: Bool) {
         guard let ipaURL = servingIPA,
               let handle = try? FileHandle(forReadingFrom: ipaURL) else {
-            let response = httpResponse(status: 404, contentType: "text/plain", body: Data("IPA not found".utf8))
+            let response = httpResponse(status: 404, contentType: "text/plain", body: Data("IPA not found".utf8), head: head)
             sendAndClose(response, connection: connection)
             return
         }
 
-        var header = "HTTP/1.1 200 OK\r\n"
-        header += "Content-Type: application/octet-stream\r\n"
-        header += "Content-Length: \(AppFileManager.shared.fileSize(at: ipaURL))\r\n"
-        header += "Connection: close\r\n"
-        header += "\r\n"
-        connection.send(content: Data(header.utf8), completion: .contentProcessed { [weak self] error in
+        let header = httpHeader(status: 200, contentType: "application/octet-stream",
+                                length: AppFileManager.shared.fileSize(at: ipaURL))
+        // A metadata probe never enters the file loop or changes the GET completion timer.
+        if head {
+            try? handle.close()
+            sendAndClose(header, connection: connection)
+            return
+        }
+        connection.send(content: header, completion: .contentProcessed { [weak self] error in
             guard let self = self, error == nil else {
                 // 头部发送失败（对端已断开/连接被取消）：关闭句柄并断开，
                 // 绝不进入分块发送循环
@@ -720,7 +739,13 @@ final class LocalInstallServer {
         return path
     }
 
-    private func httpResponse(status: Int, contentType: String, body: Data) -> Data {
+    private func httpResponse(status: Int, contentType: String, body: Data, head: Bool) -> Data {
+        var response = httpHeader(status: status, contentType: contentType, length: Int64(body.count))
+        if !head { response.append(body) }
+        return response
+    }
+
+    private func httpHeader(status: Int, contentType: String, length: Int64) -> Data {
         let statusText: String
         switch status {
         case 200: statusText = "OK"
@@ -730,13 +755,11 @@ final class LocalInstallServer {
 
         var header = "HTTP/1.1 \(status) \(statusText)\r\n"
         header += "Content-Type: \(contentType)\r\n"
-        header += "Content-Length: \(body.count)\r\n"
+        header += "Content-Length: \(length)\r\n"
         header += "Connection: close\r\n"
         header += "\r\n"
 
-        var data = Data(header.utf8)
-        data.append(body)
-        return data
+        return Data(header.utf8)
     }
 }
 
