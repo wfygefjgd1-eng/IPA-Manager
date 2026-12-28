@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 import Security
 import ZIPFoundation
 
@@ -13,6 +14,31 @@ protocol SigningEngineProtocol {
         bundleIDOverride: String,
         progress: @escaping (Double, String) -> Void
     ) throws -> String
+}
+
+enum SignedPackageName {
+    /// 给签名后缀、扩展名、图标和解压目录的临时后缀留出空间。长文件名保留稳定的来源标识。
+    static func prefix(for base: String) -> String {
+        guard base.utf8.count > 224 else { return base + "-signed-" }
+        let digest = SHA256.hash(data: Data(base.precomposedStringWithCanonicalMapping.utf8))
+            .prefix(8).map { String(format: "%02X", $0) }.joined()
+        var short = base[...]
+        while short.utf8.count > 200 { short.removeLast() }
+        return "\(short.isEmpty ? "IPA" : String(short))-\(digest)-signed-"
+    }
+
+    static func output(for source: URL, in directory: URL) -> URL {
+        var base = source.deletingPathExtension().lastPathComponent
+        // 只替换本应用产物最后的随机后缀。用户导入的文件可能本来就叫 *-signed-XXXXXXXX.ipa。
+        if source.deletingLastPathComponent().resolvingSymlinksInPath().path == directory.resolvingSymlinksInPath().path,
+           let marker = base.range(of: "-signed-", options: .backwards), marker.lowerBound != base.startIndex {
+            let nonce = base[marker.upperBound...]
+            if nonce.utf8.count == 8 && nonce.allSatisfy({ $0.isHexDigit }) {
+                base.removeSubrange(marker.lowerBound...)
+            }
+        }
+        return directory.appendingPathComponent("\(prefix(for: base))\(UUID().uuidString.prefix(8)).ipa")
+    }
 }
 
 final class SigningEngine: SigningEngineProtocol {
@@ -149,8 +175,8 @@ final class SigningEngine: SigningEngineProtocol {
         Logger.info("开始签名: \(sourcePath)")
         progress(0.05, "准备证书与描述文件…")
 
-        let outputURL = fileManager.directoryURL(.signed)
-            .appendingPathComponent("\(URL(fileURLWithPath: sourcePath).deletingPathExtension().lastPathComponent)-signed-\(UUID().uuidString.prefix(8)).ipa")
+        let outputURL = SignedPackageName.output(for: URL(fileURLWithPath: sourcePath),
+                                                 in: fileManager.directoryURL(.signed))
 
         // 原生压缩直接写隐藏文件。只在压缩与主应用元数据校验成功后同目录改名，
         // 避免后台刷新或中途退出把尚未写完的文件收进已签应用列表。

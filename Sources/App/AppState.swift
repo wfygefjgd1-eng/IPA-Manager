@@ -1890,8 +1890,7 @@ final class AppState: ObservableObject {
     }
 
     /// 签名标志对账：为"签名产物已生成但 isSigned 未回写"的记录补齐状态。
-    /// 产物命名规则由引擎保证：<源 IPA 去扩展名>-signed-<8位hex>.ipa，
-    /// 源 IPA 即记录的 path，因此按前缀匹配即可唯一归因。
+    /// 同时识别旧版完整文件名和新版为过长文件名生成的稳定前缀。
     private func reconcileSignedFlags() {
         guard !importedApps.isEmpty else { return }
         let signedFiles = fileManager.contents(of: .signed)
@@ -1901,9 +1900,10 @@ final class AppState: ObservableObject {
             let recordPath = importedApps[index].path
             guard !recordPath.isEmpty else { continue }
             let base = URL(fileURLWithPath: recordPath).deletingPathExtension().lastPathComponent
-            let prefix = "\(base)-signed-"
+            let prefix = SignedPackageName.prefix(for: base)
+            let legacy = base + "-signed-"
             if let match = signedFiles.first(where: {
-                $0.lastPathComponent.hasPrefix(prefix) && $0.pathExtension == "ipa"
+                $0.pathExtension == "ipa" && ($0.lastPathComponent.hasPrefix(prefix) || $0.lastPathComponent.hasPrefix(legacy))
             }) {
                 importedApps[index].isSigned = true
                 importedApps[index].signedPath = match.path

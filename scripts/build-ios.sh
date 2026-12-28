@@ -29,7 +29,7 @@ if [[ "${!#}" == test ]]; then
     testInstallSessionRoutes testTransferRetryReleasesServer testHTTPErrorDoesNotTriggerImport \
     testInstallTransfer testInstallAudioMixing testLoopbackHTTPS \
     testDNSRegistrationDeadline testLocalProfileStatus testIndependentDNS testMixed214And218Data testCompletedDownloadSurvivesContainerChange \
-    testDownloadProgressIsRowLocal testHomeTabsAndAbout testManualBookmarkFromPlus \
+    testRepeatedSigningKeepsStableNames testDownloadProgressIsRowLocal testHomeTabsAndAbout testManualBookmarkFromPlus \
     testSaveBuiltInBookmarkAndRelaunch testShortcutsBookmarksAndSigningPreferences; do
     grep -E "Test Case .*${case_name}.* passed" "$log" >/dev/null || {
       echo "::error::Missing successful regression test $case_name"

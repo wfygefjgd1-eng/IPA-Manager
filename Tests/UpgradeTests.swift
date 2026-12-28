@@ -39,6 +39,50 @@ final class UpgradeTests: XCTestCase {
         XCTAssertNil(previous.resumeData)
     }
 
+    func testRepeatedSigningKeepsStableNames() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let signed = root.appendingPathComponent("Signed", isDirectory: true)
+        try FileManager.default.createDirectory(at: signed, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        // 从外部导入的同格式后缀属于原名。每次重签都只能替换本应用加上的一段。
+        let external = root.appendingPathComponent("应用-signed-ABCDEF01.ipa")
+        let original = Data([1, 2, 3])
+        try original.write(to: external)
+        var current = external
+        for _ in 0..<32 {
+            let next = SignedPackageName.output(for: current, in: signed)
+            XCTAssertTrue(next.lastPathComponent.hasPrefix("应用-signed-ABCDEF01-signed-"))
+            XCTAssertEqual(next.lastPathComponent.utf8.count, external.lastPathComponent.utf8.count + 16)
+            XCTAssertEqual(next.pathExtension, "ipa")
+            try original.write(to: next, options: .withoutOverwriting)
+            current = next
+        }
+        XCTAssertEqual(try Data(contentsOf: external), original)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: signed.path).count, 32)
+
+        let legacy = signed.appendingPathComponent("GaN" + String(repeating: "-signed-1234ABCD", count: 14) + ".ipa")
+        try original.write(to: legacy)
+        let replacement = SignedPackageName.output(for: legacy, in: signed)
+        XCTAssertEqual(legacy.lastPathComponent.utf8.count, replacement.lastPathComponent.utf8.count)
+        XCTAssertTrue(replacement.lastPathComponent.hasPrefix("GaN-signed-"))
+        try original.write(to: replacement, options: .withoutOverwriting)
+        XCTAssertEqual(try Data(contentsOf: legacy), original)
+
+        let long = String(repeating: "中文名", count: 26)
+        let source = root.appendingPathComponent(long + ".ipa")
+        try original.write(to: source)
+        let output = SignedPackageName.output(for: source, in: signed)
+        let prefix = SignedPackageName.prefix(for: long)
+        XCTAssertTrue(output.lastPathComponent.hasPrefix(prefix))
+        XCTAssertNotEqual(prefix, SignedPackageName.prefix(for: long + "二"))
+        XCTAssertLessThanOrEqual(output.lastPathComponent.utf8.count, 255)
+        try original.write(to: output, options: .withoutOverwriting)
+        XCTAssertTrue(SignedPackageName.output(for: output, in: signed).lastPathComponent.hasPrefix(prefix))
+        let unusual = signed.appendingPathComponent("工具-signed-普通文字.ipa")
+        XCTAssertTrue(SignedPackageName.output(for: unusual, in: signed).lastPathComponent.hasPrefix("工具-signed-普通文字-signed-"))
+    }
+
     func testCompletedDownloadSurvivesContainerChange() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
