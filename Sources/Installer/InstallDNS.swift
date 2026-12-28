@@ -2,12 +2,12 @@ import Foundation
 import Network
 import Security
 
-/// Device-local DNS over TLS experiment. No upstream resolver or general proxy.
+/// Device-local DNS over HTTPS experiment. No upstream resolver or general proxy.
 final class InstallDNS {
     static let shared = InstallDNS()
     static let key = "setting_experimental_install_doh"
-    static let port: UInt16 = 853
-
+    static let port: UInt16 = 48443
+    static let endpoint = "https://127.0.0.1:48443/dns-query"
     static var enabled: Bool {
         UserDefaults.standard.bool(forKey: Installer.localOnlyKey) &&
         UserDefaults.standard.bool(forKey: key)
@@ -15,11 +15,11 @@ final class InstallDNS {
 
     static func profile() throws -> Data {
         let settings: [String: Any] = [
-            "DNSProtocol": "TLS", "ServerName": "localhost",
+            "DNSProtocol": "HTTPS", "ServerURL": endpoint,
             "ServerAddresses": ["127.0.0.1"],
             "SupplementalMatchDomains": [LoopbackDomain.host]
         ]
-        let name = "IPA GaN Local DNS (TLS)"
+        let name = "IPA GaN Local DNS"
         let tag = "com.ipamanager.install-dns"
         let payload: [String: Any] = [
             "PayloadType": "com.apple.dnsSettings.managed", "PayloadVersion": 1,
@@ -97,7 +97,7 @@ final class InstallDNS {
             }
             let tls = NWProtocolTLS.Options()
             sec_protocol_options_set_local_identity(tls.securityProtocolOptions, tlsIdentity)
-            sec_protocol_options_add_tls_application_protocol(tls.securityProtocolOptions, "dot")
+            sec_protocol_options_add_tls_application_protocol(tls.securityProtocolOptions, "http/1.1")
             let parameters = NWParameters(tls: tls, tcp: NWProtocolTCP.Options())
             parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: Self.port)!)
             let service = try NWListener(using: parameters)
@@ -107,7 +107,7 @@ final class InstallDNS {
                 switch state {
                 case .ready:
                     self.ready = true
-                    ExternalDeliveryJournal.record("独立 DNS 已监听本机 TLS 853，等待 iOS 查询")
+                    ExternalDeliveryJournal.record("独立 DNS 已监听本机 DoH 48443，等待 iOS 查询")
                 case .failed(let error):
                     ExternalDeliveryJournal.record("独立 DNS 监听失败 " + error.localizedDescription, level: .error)
                     self.shutdown()
@@ -129,8 +129,8 @@ final class InstallDNS {
                     }
                 }
                 client.start(queue: self.queue)
-                self.receive(client)
-                self.queue.asyncAfter(deadline: .now() + 60) { [weak self, weak client] in
+                self.receive(client, Data())
+                self.queue.asyncAfter(deadline: .now() + 5) { [weak self, weak client] in
                     if let client { self?.close(client) }
                 }
             }
@@ -140,12 +140,39 @@ final class InstallDNS {
             if queue.sync(execute: { ready }) { return }
             Thread.sleep(forTimeInterval: 0.05)
         }
-        throw AppError.installFailed("独立 DNS 未就绪，请检查本机端口 853")
+        throw AppError.installFailed("独立 DNS 未就绪，请检查本机端口 48443")
     }
 
     func stop() { queue.sync { shutdown() } }
 
+    private var recordToken: UUID?
+
+    func tryLocalRecord() throws {
+        let code = queue.sync { () -> Int32 in
+            guard Self.enabled, ready else { return -1 }
+            let token = UUID()
+            recordToken = token
+            let result = gan_register_install_record(queue) { status in
+                ExternalDeliveryJournal.record("本机 DNS-SD 注册回调 " + String(status))
+            }
+            queue.asyncAfter(deadline: .now() + 90) { [weak self] in
+                guard self?.recordToken == token else { return }
+                gan_remove_install_record()
+                self?.recordToken = nil
+            }
+            return result
+        }
+        ExternalDeliveryJournal.record("本机 DNS-SD 提交结果 " + String(code))
+        guard code == 0 else { throw AppError.installFailed("系统未接受本机记录（" + String(code) + "），请检查 DNS 配置") }
+        Thread.sleep(forTimeInterval: 0.3)
+        try LoopbackDomain.checkResolution()
+    }
+
     private func shutdown() {
+        if recordToken != nil {
+            gan_remove_install_record()
+            recordToken = nil
+        }
         listener?.cancel()
         listener = nil
         ready = false
@@ -158,29 +185,48 @@ final class InstallDNS {
         client.cancel()
     }
 
-    // RFC 7858. Read exactly one length-prefixed message, leaving pipelined bytes queued.
-    private func receive(_ client: NWConnection) {
-        client.receive(minimumIncompleteLength: 2, maximumLength: 2) { [weak self] prefix, _, _, error in
+    private func receive(_ client: NWConnection, _ partial: Data) {
+        client.receive(minimumIncompleteLength: 1, maximumLength: 16384) { [weak self] bytes, _, done, error in
             guard let self else { client.cancel(); return }
-            guard error == nil, let prefix, prefix.count == 2 else { self.close(client); return }
-            let size = Int(prefix[0]) * 256 + Int(prefix[1])
-            guard (17...4096).contains(size) else { self.close(client); return }
-            client.receive(minimumIncompleteLength: size, maximumLength: size) { data, _, _, error in
-                guard error == nil, let data, data.count == size else { self.close(client); return }
-                let probe = self.probes.keys.first { Self.answer(data, host: $0) != nil }
-                guard let reply = Self.answer(data, host: probe ?? LoopbackDomain.host) else {
-                    ExternalDeliveryJournal.record("本机 DNS 拒绝无关或无效查询")
-                    self.close(client); return
-                }
-                if let probe, reply[7] == 1 { self.probes[probe] = true }
-                let frame = Data([UInt8(reply.count >> 8), UInt8(reply.count & 255)]) + reply
-                client.send(content: frame, completion: .contentProcessed { error in
-                    guard error == nil else { self.close(client); return }
-                    self.replies += 1
-                    ExternalDeliveryJournal.record(probe == nil ? "本机 DNS 已应答安装域名" : "本机 DNS 已应答检查请求")
-                    self.receive(client)
-                })
+            guard error == nil, let bytes, partial.count + bytes.count <= 16384 else {
+                self.close(client); return
             }
+            let input = partial + bytes
+            guard let separator = input.range(of: Data("\r\n\r\n".utf8)) else {
+                if done { self.close(client) } else { self.receive(client, input) }
+                return
+            }
+            let lines = String(decoding: input[..<separator.lowerBound], as: UTF8.self).components(separatedBy: "\r\n")
+            let request = lines[0].split(separator: " ")
+            guard request.count == 3 else { self.close(client); return }
+            let query: Data?
+            if request[0] == "POST", request[1] == "/dns-query",
+               let field = lines.first(where: { $0.lowercased().hasPrefix("content-length:") }),
+               let count = Int(field.dropFirst(15).trimmingCharacters(in: .whitespaces)), (1...4096).contains(count) {
+                guard input.count >= separator.upperBound + count else {
+                    if done { self.close(client) } else { self.receive(client, input) }
+                    return
+                }
+                query = input.subdata(in: separator.upperBound..<(separator.upperBound + count))
+            } else if request[0] == "GET", request[1].hasPrefix("/dns-query?dns=") {
+                var value = String(request[1].dropFirst("/dns-query?dns=".count))
+                    .replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+                while value.count % 4 != 0 { value.append("=") }
+                query = Data(base64Encoded: value)
+            } else { query = nil }
+            let probe = query.flatMap { packet in self.probes.keys.first { Self.answer(packet, host: $0) != nil } }
+            let reply = query.flatMap { Self.answer($0, host: probe ?? LoopbackDomain.host) }
+            if let probe, let reply, reply[7] == 1 { self.probes[probe] = true }
+            let body = reply ?? Data()
+            let status = reply == nil ? "400 Bad Request" : "200 OK"
+            let header = "HTTP/1.1 \(status)\r\nContent-Type: application/dns-message\r\nContent-Length: \(body.count)\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
+            client.send(content: Data(header.utf8) + body, completion: .contentProcessed { error in
+                if error == nil, reply != nil {
+                    self.replies += 1
+                    ExternalDeliveryJournal.record("本机 DoH 已响应安装域名查询")
+                }
+                self.close(client)
+            })
         }
     }
 }

@@ -62,7 +62,7 @@ final class Installer: Installing {
                         ? "独立 DNS 检查期间本机已应答"
                         : "独立 DNS 检查期间未见新请求，可能使用缓存或其他解析器")
                 }
-                try LoopbackDomain.checkResolution()
+                try LoopbackDomain.checkResolution(fallback: InstallDNS.shared.tryLocalRecord)
             } else if localOnly {
                 try LoopbackDomain.checkResolution()
             }

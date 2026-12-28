@@ -101,7 +101,7 @@ struct SettingsView: View {
                     Text("签名与安装")
                 } footer: {
                     if localOnly && independentDNS {
-                        Text("已信任 229 的 DNS Test CA 可直接沿用。请移除 230 的旧 DNS 描述文件，重新导出并安装独立 DNS 描述文件，在系统设置 → 通用 → VPN 与设备管理 → DNS 选 IPA GaN Local DNS (TLS)。检查会查询随机子域，可能联网。仅匹配安装域名及子域，飞行模式下能否使用需实测。关闭实验不会移除系统配置，切回 Loon 前请移除独立 DNS 描述文件。")
+                        Text("已信任 229 的 DNS Test CA 可直接沿用。可沿用 230 的独立 DNS 描述文件，在系统设置 → 通用 → VPN 与设备管理 → DNS 选 IPA GaN Local DNS。解析失败时尝试注册仅本机可见的安装域名，最长 90 秒。检查会查询随机子域，可能联网。仅匹配安装域名及子域，飞行模式下能否使用需实测。关闭实验不会移除系统配置，切回 Loon 前请移除独立 DNS 描述文件。")
                     }
                     Text(localOnly
                          ? "清单使用 ipa-gan.backloop.dev 回环域名，DNS 查询可能联网。IPA 留在本机。\n① 先移除旧的 IPA GaN HTTPS 或 Localhost 实验描述文件。将新版导出到「文件」并打开，前往系统设置安装描述文件。\n② 在通用 → 关于本机 → 证书信任设置中信任 IPA GaN DNS Test CA。\n根证书信任影响全系统。仅安装本机生成的文件，测试后请在通用 → VPN 与设备管理中移除。证书有效期 30 天。"

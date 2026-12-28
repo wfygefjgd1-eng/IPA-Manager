@@ -32,7 +32,7 @@ enum LoopbackDomain {
         var result: Result<String, Error>?
     }
 
-    static func checkResolution(_ name: String = host) throws {
+    static func checkResolution(_ name: String = host, fallback: (() throws -> Void)? = nil) throws {
         guard slots.wait(timeout: .now()) == .success else {
             throw AppError.installFailed("系统仍在解析，请稍后重新检查")
         }
@@ -43,10 +43,20 @@ enum LoopbackDomain {
             lookup.done.signal()
         }
         guard lookup.done.wait(timeout: .now() + 6) == .success, let result = lookup.result else {
+            if let fallback { return try fallback() }
             throw AppError.installFailed("DNS 解析超时，请检查系统 DNS 选择和 HTTPS 证书信任")
+        }
+        if case .failure(let error) = result, error is MissingAddress {
+            if let fallback { return try fallback() }
+            throw AppError.installFailed(error.localizedDescription)
         }
         let addresses = try result.get()
         ExternalDeliveryJournal.record("回环 DNS 检查通过 " + addresses)
+    }
+
+    private struct MissingAddress: LocalizedError {
+        let status: Int32
+        var errorDescription: String? { "系统未解析出回环地址（" + String(status) + "），请检查 DNS 配置" }
     }
 
     private static func resolve(_ host: String) throws -> String {
@@ -57,7 +67,7 @@ enum LoopbackDomain {
         hints.ai_protocol = Int32(IPPROTO_TCP)
         let status = getaddrinfo(host, nil, &hints, &records)
         guard status == 0, let first = records else {
-            throw AppError.installFailed("回环域名 DNS 查询失败（\(status)），请检查网络或关闭实验开关")
+            throw MissingAddress(status: status)
         }
         defer { freeaddrinfo(first) }
         var addresses = Set<String>()
