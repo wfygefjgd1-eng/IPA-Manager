@@ -231,6 +231,16 @@ final class SigningWorkflowTests: XCTestCase {
             }
         }
         await fulfillment(of: [retry], timeout: 12)
+        server.stop()
+        let next = try server.start(ipaLocalURL: package, localOnly: true)
+        server.cacheManifest(manifest)
+        let opened = Date()
+        server.noteInstallOpened(at: opened)
+        _ = try await URLSession.shared.data(from: next.appendingPathComponent("manifest.plist"))
+        try await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertFalse(server.resetWaitingInstall(for: package, at: opened.addingTimeInterval(14)))
+        XCTAssertFalse(server.resetWaitingInstall(for: next, at: opened.addingTimeInterval(20)))
+        XCTAssertTrue(server.resetWaitingInstall(for: package, at: opened.addingTimeInterval(20)))
     }
 
     func testTransferRetryReleasesServer() async throws {

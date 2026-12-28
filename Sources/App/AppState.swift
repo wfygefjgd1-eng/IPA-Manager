@@ -825,6 +825,9 @@ final class AppState: ObservableObject {
         } else {
             throw AppError.installFailed("签名产物不存在或已被清理，请重新签名后再安装")
         }
+        if certificate.keychainIdentifier != nil {
+            LocalInstallServer.shared.resetWaitingInstall(for: URL(fileURLWithPath: installPath))
+        }
         try Installer.shared.install(ipaPath: installPath, certificate: certificate, onInstallOpened: onInstallOpened)
     }
 

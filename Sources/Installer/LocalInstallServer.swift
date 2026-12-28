@@ -443,6 +443,19 @@ final class LocalInstallServer {
         }
     }
 
+    // Only an explicit retry of this exact file may replace a stalled, claimed manifest.
+    @discardableResult
+    func resetWaitingInstall(for ipa: URL, at now: Date = Date()) -> Bool {
+        ServerQueue.shared.queue.sync {
+            guard isRunning, !isStarting, servingIPA == ipa, let opened = localManifestOpenedAt,
+                  now.timeIntervalSince(opened) >= 15, receivedInstallRequest,
+                  !receivedIPAGet, connections.isEmpty else { return false }
+            stopOnServerQueue()
+            ExternalDeliveryJournal.record("手动重试同一安装包，已清理未收到 GET 的旧会话")
+            return true
+        }
+    }
+
     func stop() {
         ServerQueue.shared.queue.sync { stopOnServerQueue() }
     }
