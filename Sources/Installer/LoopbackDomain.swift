@@ -2,6 +2,7 @@ import Foundation
 import Darwin
 
 enum LoopbackDomain {
+    static let localHost = "ipa-gan-install.local"
     static let host = "ipa-gan.backloop.dev"
 
     static func accepts(_ addresses: [String]) -> Bool {
@@ -32,7 +33,7 @@ enum LoopbackDomain {
         var result: Result<String, Error>?
     }
 
-    static func checkResolution(_ name: String = host, fallback: (() throws -> Void)? = nil) throws {
+    static func checkResolution(_ name: String = host) throws {
         guard slots.wait(timeout: .now()) == .success else {
             throw AppError.installFailed("系统仍在解析，请稍后重新检查")
         }
@@ -43,11 +44,9 @@ enum LoopbackDomain {
             lookup.done.signal()
         }
         guard lookup.done.wait(timeout: .now() + 6) == .success, let result = lookup.result else {
-            if let fallback { return try fallback() }
-            throw AppError.installFailed("DNS 解析超时，请检查系统 DNS 选择和 HTTPS 证书信任")
+            throw AppError.installFailed("系统解析超时，未取得回环地址")
         }
         if case .failure(let error) = result, error is MissingAddress {
-            if let fallback { return try fallback() }
             throw AppError.installFailed(error.localizedDescription)
         }
         let addresses = try result.get()
@@ -56,7 +55,7 @@ enum LoopbackDomain {
 
     private struct MissingAddress: LocalizedError {
         let status: Int32
-        var errorDescription: String? { "系统未解析出回环地址（" + String(status) + "），请检查 DNS 配置" }
+        var errorDescription: String? { "系统未解析出回环地址（" + String(status) + "）" }
     }
 
     private static func resolve(_ host: String) throws -> String {
@@ -88,8 +87,8 @@ enum LoopbackDomain {
         return addresses.sorted().joined(separator: ", ")
     }
 
-    static func manifestURL(base: URL) -> URL? {
+    static func manifestURL(base: URL, independent: Bool = false) -> URL? {
         guard base.scheme == "https", base.host == "localhost", let port = base.port else { return nil }
-        return URL(string: "https://\(host):\(port)/manifest.plist")
+        return URL(string: "https://\(independent ? localHost : host):\(port)/manifest.plist")
     }
 }

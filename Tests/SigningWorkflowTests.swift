@@ -409,52 +409,26 @@ extension SigningWorkflowTests {
 
 extension SigningWorkflowTests {
     func testIndependentDNS() async throws {
-        let plist = try PropertyListSerialization.propertyList(from: InstallDNS.profile(), format: nil)
-        let payload = try XCTUnwrap((plist as? [String: Any])?["PayloadContent"] as? [[String: Any]])
-        XCTAssertEqual(payload.count, 1)
-        let settings = try XCTUnwrap(payload.first?["DNSSettings"] as? [String: Any])
-        XCTAssertEqual(settings["SupplementalMatchDomains"] as? [String], [LoopbackDomain.host])
-        XCTAssertEqual(settings["ServerAddresses"] as? [String], ["127.0.0.1"])
-        XCTAssertEqual(settings["ServerURL"] as? String, InstallDNS.endpoint)
-        var query = Data([0,7,1,0,0,1,0,0,0,0,0,0])
-        for label in LoopbackDomain.host.split(separator: ".") {
-            query.append(UInt8(label.utf8.count))
-            query.append(contentsOf: label.utf8)
-        }
-        query.append(contentsOf: [0,0,1,0,1])
-        let answer = try XCTUnwrap(InstallDNS.answer(query))
-        XCTAssertEqual(Array(answer.suffix(4)), [127,0,0,1])
-        var other = query
-        other[13] = 120
-        XCTAssertNil(InstallDNS.answer(other))
-        XCTAssertNil(InstallDNS.answer(Data(query.dropLast())))
-        var aaaa = query
-        aaaa[aaaa.count-3] = 28
-        XCTAssertEqual(InstallDNS.answer(aaaa)?[7], 0)
-        let credentials = try LoopbackTLS.generate()
+        let credentials = try LoopbackTLS.generate(local: true)
         let root = try XCTUnwrap(SecCertificateCreateWithData(nil, credentials.root as CFData))
-        XCTAssertFalse(LoopbackTLS.trusted(try credentials.identity(), host: "localhost"))
-        var probe = query
-        probe.insert(contentsOf: [1, 97], at: 12)
-        XCTAssertNil(InstallDNS.answer(probe))
-        XCTAssertNotNil(InstallDNS.answer(probe, host: "a." + LoopbackDomain.host))
-        let server = InstallDNS()
-        try server.start(credentials.identity())
-        defer { server.stop() }
-        let session = URLSession(configuration: .ephemeral, delegate: TestLoopbackTrust(root: root), delegateQueue: nil)
-        defer { session.invalidateAndCancel() }
-        let url = try XCTUnwrap(URL(string: InstallDNS.endpoint))
-        var request = URLRequest(url: url, timeoutInterval: 5)
-        request.httpMethod = "POST"
-        request.setValue("application/dns-message", forHTTPHeaderField: "Content-Type")
-        request.httpBody = query
-        let (post, _) = try await session.data(for: request)
-        XCTAssertEqual(post, answer)
-        let encoded = query.base64EncodedString().replacingOccurrences(of: "=", with: "")
-            .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "+", with: "-")
-        let getURL = try XCTUnwrap(URL(string: InstallDNS.endpoint + "?dns=" + encoded))
-        let (get, _) = try await session.data(from: getURL)
-        XCTAssertEqual(get, answer)
-        XCTAssertEqual(server.replyCount, 2)
+        let identity = try credentials.identity()
+        XCTAssertFalse(LoopbackTLS.trusted(identity, host: LoopbackDomain.localHost))
+        var leaf: SecCertificate?
+        XCTAssertEqual(SecIdentityCopyCertificate(identity, &leaf), errSecSuccess)
+        let certificate = try XCTUnwrap(leaf)
+        for host in [LoopbackDomain.localHost, "localhost", LoopbackDomain.host] {
+            var result: SecTrust?
+            let policy = SecPolicyCreateSSL(true, host as CFString)
+            XCTAssertEqual(SecTrustCreateWithCertificates(certificate, policy, &result), errSecSuccess)
+            let trust = try XCTUnwrap(result)
+            XCTAssertEqual(SecTrustSetAnchorCertificates(trust, [root] as CFArray), errSecSuccess)
+            XCTAssertEqual(SecTrustEvaluateWithError(trust, nil), host != LoopbackDomain.host)
+        }
+        let base = try XCTUnwrap(URL(string: "https://localhost:54321"))
+        let url = try XCTUnwrap(LoopbackDomain.manifestURL(base: base, independent: true))
+        XCTAssertEqual(url.absoluteString, "https://ipa-gan-install.local:54321/manifest.plist")
+        defer { InstallDNS.stop() }
+        try InstallDNS.verify()
+        try InstallDNS.verify()
     }
 }

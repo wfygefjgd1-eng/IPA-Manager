@@ -50,7 +50,7 @@ struct SettingsView: View {
                     .onChange(of: localOnly) { enabled in
                         profileResult = nil
                         if !enabled { independentDNS = false }
-                        InstallDNS.refresh()
+                        if !enabled { InstallDNS.stop() }
                     }
                     if localOnly {
                         Toggle(isOn: $independentDNS) {
@@ -58,20 +58,13 @@ struct SettingsView: View {
                         }
                         .padding(.leading, 20)
                         .accessibilityIdentifier("settings.independentDNS")
-                        .onChange(of: independentDNS) { _ in profileResult = nil; InstallDNS.refresh() }
+                        .onChange(of: independentDNS) { enabled in profileResult = nil; if !enabled { InstallDNS.stop() } }
                         Button(action: exportTLSProfile) {
-                            rowLabel(preparingTLS ? "正在准备…" : "导出本机 HTTPS 描述文件",
+                            rowLabel(preparingTLS ? "正在准备…" : independentDNS ? "导出 .local HTTPS 描述文件" : "导出本机 HTTPS 描述文件",
                                      icon: "lock.shield", tint: .teal)
                         }
                         .disabled(preparingTLS)
                         .accessibilityIdentifier("settings.exportTLS")
-                        if independentDNS {
-                            Button(action: exportDNSProfile) {
-                                rowLabel("导出独立 DNS 描述文件", icon: "doc.badge.gearshape", tint: .teal)
-                            }
-                            .disabled(preparingTLS)
-                            .accessibilityIdentifier("settings.exportDNS")
-                        }
                         VStack(alignment: .leading, spacing: 8) {
                             Text("HTTPS · " + (profileResult?.0 ?? "待检查"))
                             Text("独立 DNS · " + (independentDNS ? profileResult?.1 ?? "待检查" : "未启用"))
@@ -101,10 +94,11 @@ struct SettingsView: View {
                     Text("签名与安装")
                 } footer: {
                     if localOnly && independentDNS {
-                        Text("已信任 229 的 DNS Test CA 可直接沿用。可沿用 230 的独立 DNS 描述文件，在系统设置 → 通用 → VPN 与设备管理 → DNS 选 IPA GaN Local DNS。解析失败时尝试注册仅本机可见的安装域名，最长 90 秒。检查会查询随机子域，可能联网。仅匹配安装域名及子域，飞行模式下能否使用需实测。关闭实验不会移除系统配置，切回 Loon 前请移除独立 DNS 描述文件。")
+                        Text("请移除旧 IPA GaN Local DNS 描述文件。独立模式使用 .local 本机记录，无需 DNS 描述文件。首次使用请导出并安装 .local HTTPS 描述文件，在「关于本机 → 证书信任设置」中信任 IPA GaN Local Test CA。关闭独立 DNS 可切回 Loon。")
+                    } else if localOnly {
+                        Text("清单使用 ipa-gan.backloop.dev，DNS 查询可能联网。可沿用已信任的 IPA GaN DNS Test CA。")
                     }
-                    Text(localOnly
-                         ? "清单使用 ipa-gan.backloop.dev 回环域名，DNS 查询可能联网。IPA 留在本机。\n① 先移除旧的 IPA GaN HTTPS 或 Localhost 实验描述文件。将新版导出到「文件」并打开，前往系统设置安装描述文件。\n② 在通用 → 关于本机 → 证书信任设置中信任 IPA GaN DNS Test CA。\n根证书信任影响全系统。仅安装本机生成的文件，测试后请在通用 → VPN 与设备管理中移除。证书有效期 30 天。"
+                    Text(localOnly ? "根证书信任影响全系统。仅安装本机生成的文件，测试后请在「通用 → VPN 与设备管理」中移除。"
                          : "默认联网获取安装清单，IPA 留在本机。")
                     Text(manualSigningMode
                          ? "手动模式下可在应用详情修改 Bundle ID。自动签名已暂停，关闭手动模式后恢复所选设置。"
@@ -154,34 +148,15 @@ struct SettingsView: View {
         }
     }
 
-    private func exportDNSProfile() {
-        preparingTLS = true
-        Task {
-            defer { preparingTLS = false }
-            do {
-                let url = try await Task.detached(priority: .userInitiated) {
-                    let identity = try LoopbackTLS.load().identity()
-                    try InstallDNS.shared.start(identity)
-                    let file = FileManager.default.temporaryDirectory.appendingPathComponent("IPA-GaN-Local-DNS.mobileconfig")
-                    try InstallDNS.profile().write(to: file, options: .atomic)
-                    return file
-                }.value
-                if independentDNS && localOnly { shareItem = ShareItem(url: url) }
-                else { InstallDNS.refresh() }
-            } catch {
-                reportError = error.localizedDescription
-            }
-        }
-    }
-
     private func exportTLSProfile() {
+        let local = independentDNS
         preparingTLS = true
         Task {
             defer { preparingTLS = false }
             do {
                 let url = try await Task.detached(priority: .userInitiated) {
-                    let data = try LoopbackTLS.load(provision: true).profile()
-                    let file = FileManager.default.temporaryDirectory.appendingPathComponent("IPA-GaN-DNS-Test.mobileconfig")
+                    let data = try LoopbackTLS.load(provision: true, local: local).profile()
+                    let file = FileManager.default.temporaryDirectory.appendingPathComponent(local ? "IPA-GaN-Local-Test.mobileconfig" : "IPA-GaN-DNS-Test.mobileconfig")
                     try data.write(to: file, options: .atomic)
                     return file
                 }.value

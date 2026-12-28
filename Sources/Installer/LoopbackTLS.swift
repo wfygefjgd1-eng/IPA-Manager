@@ -8,29 +8,30 @@ struct LoopbackTLS: Codable {
     private let password: String
     private let expires: Date
     private let id: UUID
+    private let local: Bool?
     private static let lock = NSLock()
 
-    static func generate() throws -> Self {
+    static func generate(local: Bool = false) throws -> Self {
         let password = UUID().uuidString
         var ca = [UInt8](repeating: 0, count: 4096)
         var p12 = [UInt8](repeating: 0, count: 8192)
         var n: Int32 = 0, m: Int32 = 0
         let expires = Date().addingTimeInterval(30 * 86400)
-        guard gan_create_tls(password, &ca, 4096, &n, &p12, 8192, &m) == 1 else {
+        guard gan_create_tls(local ? 1 : 0, password, &ca, 4096, &n, &p12, 8192, &m) == 1 else {
             throw AppError.installFailed("本机 HTTPS 证书生成失败")
         }
         return Self(root: Data(ca.prefix(Int(n))), archive: Data(p12.prefix(Int(m))),
-                    password: password, expires: expires, id: UUID())
+                    password: password, expires: expires, id: UUID(), local: local)
     }
 
     // Only the export button provisions credentials. Never rotate silently on read failure.
-    static func load(provision: Bool = false) throws -> Self {
+    static func load(provision: Bool = false, local: Bool = false) throws -> Self {
         lock.lock()
         defer { lock.unlock() }
         let key: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: "com.ipamanager.loopback.tls.v3",
-            kSecAttrAccount as String: "localhost"
+            kSecAttrAccount as String: local ? LoopbackDomain.localHost : "localhost"
         ]
         var query = key
         query[kSecReturnData as String] = true
@@ -43,9 +44,9 @@ struct LoopbackTLS: Codable {
             throw AppError.installFailed("无法读取本机 HTTPS 凭据（\(status)）")
         }
         guard provision else {
-            throw AppError.installFailed("请在设置中导出并信任新版 DNS Test 证书，旧实验描述文件不适用")
+            throw AppError.installFailed(local ? "请导出并信任 Local Test CA" : "请在设置中导出并信任新版 DNS Test 证书，旧实验描述文件不适用")
         }
-        let fresh = try generate()
+        let fresh = try generate(local: local)
         _ = try fresh.identity()
         let attributes: [String: Any] = [
             kSecValueData as String: try PropertyListEncoder().encode(fresh),
@@ -74,9 +75,9 @@ struct LoopbackTLS: Codable {
     }
 
     func profile() throws -> Data {
-        let tag = "com.ipamanager.loopback"
+        let tag = local == true ? "com.ipamanager.loopback.local" : "com.ipamanager.loopback"
         let suffix = SHA256.hash(data: root).prefix(4).map { String(format: "%02X", $0) }.joined()
-        let title = "IPA GaN DNS Test " + suffix
+        let title = (local == true ? "IPA GaN Local Test " : "IPA GaN DNS Test ") + suffix
         let cert: [String: Any] = [
             "PayloadType": "com.apple.security.root", "PayloadVersion": 1,
             "PayloadUUID": id.uuidString, "PayloadIdentifier": tag + ".root",
@@ -106,20 +107,26 @@ extension LoopbackTLS {
     }
 
     static func profileStatus(dns: Bool) -> (String, String) {
-        let identity: SecIdentity
-        do { identity = try load().identity() }
-        catch { return (error.localizedDescription, "缺少有效的本机凭据") }
-        let trustedHosts = [LoopbackDomain.host, "localhost"].allSatisfy { trusted(identity, host: $0) }
-        let https = trustedHosts ? "证书已安装并受信任" : "未确认信任，请检查安装和完全信任开关"
-        guard dns, InstallDNS.enabled else { return (https, "未启用") }
-        guard trustedHosts else { return (https, "请先完成证书信任") }
+        let https: String
         do {
-            try InstallDNS.shared.start(identity)
-            guard InstallDNS.enabled else { InstallDNS.shared.stop(); return (https, "未启用") }
-            let active = try InstallDNS.shared.checkRoute()
-            return (https, active ? "已验证本机解析生效" : "未确认生效，可能由其他 DNS 应答")
+            let identity = try load(local: dns).identity()
+            let hosts = [dns ? LoopbackDomain.localHost : LoopbackDomain.host, "localhost"]
+            https = hosts.allSatisfy { trusted(identity, host: $0) }
+                ? "证书已安装并受信任" : "请确认当前模式的证书已安装并完全信任"
         } catch {
-            return (https, "未确认生效。" + error.localizedDescription)
+            https = (error as? AppError).map { failure in
+                if case .installFailed(let message) = failure { return message }
+                return failure.localizedDescription
+            } ?? error.localizedDescription
+        }
+        guard dns, InstallDNS.enabled else { return (https, "未启用") }
+        do {
+            try InstallDNS.verify()
+            return (https, "已验证 .local 注册和本机解析")
+        } catch AppError.installFailed(let message) {
+            return (https, message)
+        } catch {
+            return (https, error.localizedDescription)
         }
     }
 }

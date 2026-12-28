@@ -11,7 +11,6 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         // 载入持久化投递追踪与失败专区（跨启动保留，"失败与异常"不再每次启动清零）
         ExternalDeliveryJournal.load()
         Logger.loadPersistedFailures()
-        if InstallDNS.enabled { InstallDNS.refresh() }
         // 冷启动分享投递兜底：分享面板「拷贝到 IPA GaN」冷启动 App 时，个别系统
         // 版本/时序下 application(_:open:) 与 onOpenURL 均不回调，open 事件丢失表现为
         // "分享后毫无反应"。launchOptions[.url] 是系统冷启动保证携带的投递通道；若

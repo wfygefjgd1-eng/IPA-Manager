@@ -26,7 +26,7 @@ int32_t gan_register_install_record(dispatch_queue_t queue, void (*status)(int32
     DNSRecordRef record = NULL;
     const uint8_t address[] = {127,0,0,1};
     if (!error) error = DNSServiceRegisterRecord(ref, &record, kDNSServiceFlagsUnique,
-        kDNSServiceInterfaceIndexLocalOnly, "ipa-gan.backloop.dev.", kDNSServiceType_A,
+        kDNSServiceInterfaceIndexLocalOnly, "ipa-gan-install.local.", kDNSServiceType_A,
         kDNSServiceClass_IN, sizeof(address), address, 10, registered, NULL);
     if (error) gan_remove_install_record();
     return error;

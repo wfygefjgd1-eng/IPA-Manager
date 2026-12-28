@@ -51,18 +51,11 @@ final class Installer: Installing {
             // 只能靠这条链路定位——open 是否受理、SpringBoard 是否来拉取、传输
             // 是否完成，任何一环断了报告直接可见
             ExternalDeliveryJournal.record("安装流程开始: \(ipaURL.lastPathComponent)")
-            ExternalDeliveryJournal.record(localOnly ? "公网域名回环 HTTPS 安装：跳过外部清单服务" : "联网优先安装")
-            let identity = localOnly ? try LoopbackTLS.load().identity() : nil
-            if localOnly, let identity, InstallDNS.enabled {
-                try InstallDNS.shared.start(identity)
-                let before = InstallDNS.shared.replyCount
-                defer {
-                    let served = InstallDNS.shared.replyCount > before
-                    ExternalDeliveryJournal.record(served
-                        ? "独立 DNS 检查期间本机已应答"
-                        : "独立 DNS 检查期间未见新请求，可能使用缓存或其他解析器")
-                }
-                try LoopbackDomain.checkResolution(fallback: InstallDNS.shared.tryLocalRecord)
+            let independent = localOnly && InstallDNS.enabled
+            ExternalDeliveryJournal.record(independent ? "独立 .local 安装" : localOnly ? "公网域名回环 HTTPS 安装" : "联网优先安装")
+            let identity = localOnly ? try LoopbackTLS.load(local: independent).identity() : nil
+            if independent {
+                try InstallDNS.verify()
             } else if localOnly {
                 try LoopbackDomain.checkResolution()
             }
@@ -114,7 +107,7 @@ final class Installer: Installing {
                 // 本地 fallback：生成 plist Data 并通过 LocalInstallServer.cacheManifest 缓存，
                 // 返回同一监听器上的本地清单 URL，确保打开 itms-services 前已缓存
                 guard let localURL = try generateLocalManifestURL(
-                    verify: localOnly,
+                    verify: localOnly, independent: independent,
                     bundleID: bundleID, name: appName, version: version,
                     payloadURL: payloadURL, baseURL: baseURL
                 ) else {
@@ -259,7 +252,7 @@ final class Installer: Installing {
     /// 再返回同一监听器上的本地清单 URL，确保 itms-services 打开前已缓存。
     /// - Parameters: baseURL 为 LocalInstallServer.start 返回的 http baseURL（含端口）
     private func generateLocalManifestURL(
-        verify: Bool, bundleID: String, name: String, version: String, payloadURL: URL, baseURL: URL
+        verify: Bool, independent: Bool, bundleID: String, name: String, version: String, payloadURL: URL, baseURL: URL
     ) throws -> URL? {
         let data = generateLocalManifestData(bundleID: bundleID, name: name, version: version, payloadURL: payloadURL)
         guard !data.isEmpty else { return nil }
@@ -267,7 +260,7 @@ final class Installer: Installing {
         // Only the manifest uses public DNS. The IPA URL stays on localhost.
         let manifestURL: URL
         if verify {
-            guard let url = LoopbackDomain.manifestURL(base: baseURL) else { return nil }
+            guard let url = LoopbackDomain.manifestURL(base: baseURL, independent: independent) else { return nil }
             manifestURL = url
         } else {
             manifestURL = baseURL.appendingPathComponent("manifest.plist")
@@ -275,9 +268,9 @@ final class Installer: Installing {
         Logger.info("本地 manifest 已生成并缓存: \(data.count) 字节 -> \(manifestURL.absoluteString)")
         if verify {
             guard Self.verifyManifest(manifestURL, expected: data) else {
-                throw AppError.installFailed("域名回环自检失败，请检查 DNS 和 DNS Test CA 信任设置")
+                throw AppError.installFailed("域名回环自检失败，请重新检查当前模式的解析和证书信任")
             }
-            ExternalDeliveryJournal.record("公网域名回环 HTTPS 清单自检通过，等待 iOS 请求清单", level: .ok)
+            ExternalDeliveryJournal.record("回环 HTTPS 清单自检通过，等待 iOS 请求清单", level: .ok)
         }
         return manifestURL
     }
@@ -285,7 +278,7 @@ final class Installer: Installing {
     // 在安装后台队列读回完整清单，自检请求与系统请求分开记录。
     static func verifyManifest(_ url: URL, expected: Data) -> Bool {
         guard !expected.isEmpty, url.user == nil, url.password == nil,
-              (url.scheme == "https" && url.host == LoopbackDomain.host) ||
+              (url.scheme == "https" && (url.host == LoopbackDomain.host || url.host == LoopbackDomain.localHost)) ||
               (url.scheme == "http" && url.host == "127.0.0.1") else { return false }
         let config = URLSessionConfiguration.ephemeral
         config.connectionProxyDictionary = [:]
