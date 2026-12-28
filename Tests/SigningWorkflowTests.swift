@@ -331,7 +331,7 @@ private final class TestLoopbackTrust: NSObject, URLSessionDelegate, @unchecked 
 
     func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
                     completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
-        guard ["localhost", "127.0.0.1", "::1", "[::1]"].contains(challenge.protectionSpace.host),
+        guard [LoopbackDomain.localHost, "localhost", "127.0.0.1", "::1", "[::1]"].contains(challenge.protectionSpace.host),
               let trust = challenge.protectionSpace.serverTrust,
               SecTrustSetAnchorCertificates(trust, [root] as CFArray) == errSecSuccess,
               SecTrustSetAnchorCertificatesOnly(trust, true) == errSecSuccess,
@@ -429,6 +429,29 @@ extension SigningWorkflowTests {
         XCTAssertEqual(url.absoluteString, "https://ipa-gan-install.local:54321/manifest.plist")
         defer { InstallDNS.stop() }
         try InstallDNS.verify()
-        try InstallDNS.verify()
+        let package = try fixture("device.ipa")
+        let server = LocalInstallServer.shared
+        let origin = try server.start(ipaLocalURL: package, tlsIdentity: identity, independent: true)
+        defer { server.stop() }
+        let manifest = try XCTUnwrap(LoopbackDomain.manifestURL(base: origin, independent: true))
+        let filename = "本机 #1.ipa"
+        let asset = try XCTUnwrap(LoopbackDomain.payloadURL(base: origin, filename: filename, independent: true))
+        XCTAssertEqual(asset.host, manifest.host)
+        XCTAssertEqual(asset.scheme, manifest.scheme)
+        XCTAssertEqual(asset.port, manifest.port)
+        XCTAssertEqual(asset.lastPathComponent, filename)
+        XCTAssertEqual(LoopbackDomain.payloadURL(base: origin, filename: filename, independent: false)?.host, "localhost")
+        let xml = Installer.shared.generateLocalManifestData(bundleID: "com.example.app", name: "Test", version: "1", payloadURL: asset)
+        server.cacheManifest(xml)
+        let session = URLSession(configuration: .ephemeral, delegate: TestLoopbackTrust(root: root), delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+        let (received, _) = try await session.data(from: manifest)
+        let plist = try PropertyListSerialization.propertyList(from: received, format: nil) as? [String: Any]
+        let items = try XCTUnwrap(plist?["items"] as? [[String: Any]])
+        let assets = try XCTUnwrap(items.first?["assets"] as? [[String: String]])
+        let link = try XCTUnwrap(assets.first?["url"])
+        XCTAssertEqual(link, asset.absoluteString)
+        let (ipa, _) = try await session.data(from: XCTUnwrap(URL(string: link)))
+        XCTAssertEqual(ipa, try Data(contentsOf: package))
     }
 }

@@ -87,6 +87,11 @@ enum LoopbackDomain {
         return addresses.sorted().joined(separator: ", ")
     }
 
+    static func payloadURL(base: URL, filename: String, independent: Bool) -> URL? {
+        guard independent else { return base.appendingPathComponent(filename) }
+        return manifestURL(base: base, independent: true)?.deletingLastPathComponent().appendingPathComponent(filename)
+    }
+
     static func manifestURL(base: URL, independent: Bool = false) -> URL? {
         guard base.scheme == "https", base.host == "localhost", let port = base.port else { return nil }
         return URL(string: "https://\(independent ? localHost : host):\(port)/manifest.plist")

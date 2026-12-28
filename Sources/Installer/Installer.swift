@@ -54,9 +54,7 @@ final class Installer: Installing {
             let independent = localOnly && InstallDNS.enabled
             ExternalDeliveryJournal.record(independent ? "独立 .local 安装" : localOnly ? "公网域名回环 HTTPS 安装" : "联网优先安装")
             let identity = localOnly ? try LoopbackTLS.load(local: independent).identity() : nil
-            if independent {
-                try InstallDNS.verify()
-            } else if localOnly {
+            if localOnly && !independent {
                 try LoopbackDomain.checkResolution()
             }
             // 解析安装元数据（bundle-identifier / 名称 / 版本）。
@@ -77,12 +75,16 @@ final class Installer: Installing {
             }
 
             let updatingSelf = bundleID == Bundle.main.bundleIdentifier
-            let baseURL = try LocalInstallServer.shared.start(ipaLocalURL: ipaURL, tlsIdentity: identity, updatingSelf: updatingSelf)
+            let baseURL = try LocalInstallServer.shared.start(ipaLocalURL: ipaURL, tlsIdentity: identity, updatingSelf: updatingSelf, independent: independent)
             serverStarted = true
             if updatingSelf {
                 ExternalDeliveryJournal.record("IPA GaN 自更新，传输完成后将释放后台保活")
             }
-            let payloadURL = baseURL.appendingPathComponent(ipaURL.lastPathComponent)
+            guard let payloadURL = LoopbackDomain.payloadURL(base: baseURL, filename: ipaURL.lastPathComponent,
+                                                          independent: independent) else {
+                throw AppError.installFailed("无法生成本机 IPA 地址")
+            }
+            if independent { ExternalDeliveryJournal.record("清单和 IPA 共用 " + LoopbackDomain.localHost + " HTTPS 端口") }
 
             // 公网 manifest（api.palera.in /genPlist）可用性预检：URL 构造本身恒成功，
             // 真正的失败发生在 SpringBoard 拉 manifest 时（无外网 / DNS 污染 / 服务
@@ -257,7 +259,7 @@ final class Installer: Installing {
         let data = generateLocalManifestData(bundleID: bundleID, name: name, version: version, payloadURL: payloadURL)
         guard !data.isEmpty else { return nil }
         LocalInstallServer.shared.cacheManifest(data)
-        // Only the manifest uses public DNS. The IPA URL stays on localhost.
+        // Independent mode shares the manifest origin. Loon keeps localhost for IPA.
         let manifestURL: URL
         if verify {
             guard let url = LoopbackDomain.manifestURL(base: baseURL, independent: independent) else { return nil }

@@ -1,3 +1,9 @@
+IPA GaN 1.0.233 测试版
+
+- 独立安装的清单和 IPA 共用 ipa-gan-install.local 的 HTTPS 端口。等待确认或重试期间保留本机域名，沿用 232 的 Local Test CA。
+- 诊断报告记录独立安装期间默认网络路径变化、IPA 请求方法和是否包含 Range。网络状态只用于诊断，飞行模式下的安装结果仍需真机验证。
+- 保留 Loon 和联网优先安装路径。
+
 IPA GaN 1.0.232 测试版
 
 - 独立 DNS 改为注册仅本机可见的 ipa-gan-install.local，并等待系统确认和回环地址校验。移除原 IPA GaN Local DNS 配置后，在独立模式下导出并信任新的 IPA GaN Local Test CA。

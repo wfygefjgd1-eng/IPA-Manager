@@ -12,6 +12,7 @@ final class LocalInstallServer {
     // 把状态读写收敛进该队列。历史版本在主线程（回前台 stop）、GCD 全局队列
     // （performInstall 的 start/cacheManifest）与服务器队列三方无同步访问同一批
     // 数组/引用，属于未定义行为（大 IPA 传输中回前台即可触发数组并发写崩溃）。
+    private var independentSession: InstallDNS.Session?
     private var listener: NWListener?
     private var connections: [NWConnection] = []
     private var servingIPA: URL?
@@ -216,9 +217,15 @@ final class LocalInstallServer {
         }
     }
 
-    func start(ipaLocalURL: URL, localOnly: Bool = false, tlsIdentity: SecIdentity? = nil, updatingSelf: Bool = false) throws -> URL {
+    func start(ipaLocalURL: URL, localOnly: Bool = false, tlsIdentity: SecIdentity? = nil, updatingSelf: Bool = false, independent: Bool = false) throws -> URL {
         try waitForPreviousInstallIdle()
         defer { ServerQueue.shared.queue.sync { isStarting = false } }
+
+        let session = independent ? InstallDNS.Session() : nil
+        if independent {
+            guard tlsIdentity != nil else { throw AppError.installFailed("独立安装需要 HTTPS") }
+            try InstallDNS.verify()
+        }
 
         // 端口重试：49152-65535 与系统临时源端口同段，偶发 EADDRINUSE
         // （.failed 在 ready 等待中报告）。换随机端口重试最多 3 次，而不是
@@ -226,7 +233,7 @@ final class LocalInstallServer {
         var lastDetail = "监听器未能在 \(Int(Timeouts.readyWait)) 秒内进入就绪状态"
         for attempt in 1...3 {
             do {
-                return try startOnce(ipaLocalURL: ipaLocalURL, localOnly: localOnly || tlsIdentity != nil, tlsIdentity: tlsIdentity, updatingSelf: updatingSelf)
+                return try startOnce(ipaLocalURL: ipaLocalURL, localOnly: localOnly || tlsIdentity != nil, tlsIdentity: tlsIdentity, updatingSelf: updatingSelf, session: session)
             } catch {
                 // 非 AppError（NWListener 初始化抛出的原始 NWError 等）同样计入重试
                 // 并统一包装，否则会穿透 3 次重试逻辑、把英文 POSIX 错误直接抛给上层
@@ -241,7 +248,7 @@ final class LocalInstallServer {
 
     /// 单次启动尝试（stop 旧会话 → 随机端口监听 → 等 ready → 探测 → 保活）。
     /// 抛出的 AppError 描述为具体原因（无"启动失败"前缀），由 start 统一包装。
-    private func startOnce(ipaLocalURL: URL, localOnly: Bool, tlsIdentity: SecIdentity?, updatingSelf: Bool) throws -> URL {
+    private func startOnce(ipaLocalURL: URL, localOnly: Bool, tlsIdentity: SecIdentity?, updatingSelf: Bool, session: InstallDNS.Session?) throws -> URL {
         stop()
 
         let port = UInt16.random(in: 49152...65535)
@@ -357,6 +364,7 @@ final class LocalInstallServer {
         let host = tlsIdentity == nil ? "127.0.0.1" : "localhost"
         let baseURL = URL(string: "\(scheme)://\(host):\(port)")!
         ServerQueue.shared.queue.sync {
+            self.independentSession = session
             self.lastBaseURL = baseURL
             self.isRunning = true
             self.startedDate = Date()
@@ -431,6 +439,7 @@ final class LocalInstallServer {
     }
 
     private func stopOnServerQueue() {
+        independentSession = nil
         let wasRunning = isRunning
         completedTransfer = nil
         connections.forEach { $0.cancel() }
@@ -578,7 +587,13 @@ final class LocalInstallServer {
             completedTransfer = nil
             transferCompletedDate = nil
             Logger.info("开始流式发送 IPA: \(servingIPA?.lastPathComponent ?? "unknown")")
-            ExternalDeliveryJournal.record("SpringBoard 开始拉取 IPA")
+            if independentSession != nil {
+                let method = request.hasPrefix("HEAD ") ? "HEAD" : request.hasPrefix("GET ") ? "GET" : "其他"
+                let ranged = request.lowercased().contains("\r\nrange:")
+                ExternalDeliveryJournal.record("系统请求 IPA · " + method + (ranged ? " · 含 Range" : " · 无 Range"))
+            } else {
+                ExternalDeliveryJournal.record("SpringBoard 开始拉取 IPA")
+            }
             streamIPA(connection: connection)
         } else {
             Logger.info("未知路径 404: \(path)")
