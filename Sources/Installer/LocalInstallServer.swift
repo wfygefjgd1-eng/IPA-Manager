@@ -1,7 +1,6 @@
 import Foundation
 import Network
 import Security
-import Darwin
 
 final class LocalInstallServer {
     static let shared = LocalInstallServer()
@@ -16,6 +15,7 @@ final class LocalInstallServer {
     private var listener: NWListener?
     private var connections: [NWConnection] = []
     private var servingIPA: URL?
+    private var payloadName: String?
     private var manifestData: Data?
     private var localManifestOpenedAt: Date?
     private var receivedInstallRequest = false
@@ -37,7 +37,7 @@ final class LocalInstallServer {
     private var lastActivityDate: Date?
     /// 上一个会话的 IPA 是否已完整发出（EOF）及发完时刻：连续安装的"等空闲"
     /// 判定依据——整个 IPA 发完后 SpringBoard 不再需要旧服务器，可安全重启。
-    /// 仅在服务器串行队列读写（sendFileChunks 及其 send 完成回调运行在该队列）。
+    /// 仅在服务器串行队列读写（sendFileChunk 及其 send 完成回调运行在该队列）。
     private var transferCompletedDate: Date?
     private var completedTransfer: UUID?
 
@@ -54,23 +54,11 @@ final class LocalInstallServer {
         }
     }
     /// 每连接"请求头空闲"看门狗（仅在服务器串行队列创建/触发/清理）：
-    /// 监听器绑定全部接口（安装会话期间），本机探测/扫描器可能建立连接后
+    /// 本机客户端可能建立连接后
     /// 静默滞留、永不发送完整请求——无超时会无限占用连接与描述符，挤占
     /// SpringBoard 的真实安装连接。30 秒未送出请求头即断开；
     /// 请求进入 respond（manifest 404 / IPA 流式发送）时解除。
     private var connectionIdleTimers: [ObjectIdentifier: DispatchSourceTimer] = [:]
-
-    /// 持有并发探测结果的盒子，避免在并发 Task 中直接捕获可变变量（Sendable 警告）。
-    private final class ProbeHolder: @unchecked Sendable {
-        private let lock = NSLock()
-        private var _logs: [String] = []
-        /// 等待超时后调用线程仍会读取：读写在锁内完成，否则对非原子数组的
-        /// 无同步读写是 UB（Task 写 vs 调用线程读）。
-        var logs: [String] {
-            get { lock.lock(); defer { lock.unlock() }; return _logs }
-            set { lock.lock(); defer { lock.unlock() }; _logs = newValue }
-        }
-    }
 
     /// ready 等待结果盒子：stateUpdateHandler 在服务器队列写入，调用线程在
     /// semaphore.wait 返回后读取，用锁保证可见性与枚举关联值读取安全。
@@ -78,36 +66,6 @@ final class LocalInstallServer {
         let lock = NSLock()
         var becameReady = false
         var failureDetail: String?
-    }
-
-    /// 枚举设备全部可路由 IPv4 地址（Wi-Fi en0/en1、蜂窝 pdp_ip0、个人热点
-    /// bridge100/172.20.x.x 等，等），排除回环和链路本地。Feather 同款做法。
-    private static func allLocalIPAddresses() -> [String] {
-        var result: [String] = []
-        var ifaddr: UnsafeMutablePointer<ifaddrs>?
-        guard getifaddrs(&ifaddr) == 0 else { return result }
-        defer { freeifaddrs(ifaddr) }
-        var ptr = ifaddr
-        while let current = ptr {
-            let interface = current.pointee
-            let family = interface.ifa_addr.pointee.sa_family
-            if family == UInt8(AF_INET) {
-                let name = String(cString: interface.ifa_name)
-                if name.hasPrefix("en") || name.hasPrefix("pdp_ip") || name.hasPrefix("bridge") || name.hasPrefix("utun") {
-                    var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
-                    getnameinfo(interface.ifa_addr,
-                                socklen_t(interface.ifa_addr.pointee.sa_len),
-                                &host, socklen_t(host.count),
-                                nil, 0, NI_NUMERICHOST)
-                    let ip = String(cString: host)
-                    if !ip.hasPrefix("127.") && !ip.hasPrefix("169.254.") && !result.contains(ip) {
-                        result.append(ip)
-                    }
-                }
-            }
-            ptr = interface.ifa_next
-        }
-        return result
     }
 
     func isReachable() async -> Bool {
@@ -126,48 +84,6 @@ final class LocalInstallServer {
             Logger.error("安装服务器自检失败: \(error.localizedDescription)")
             return false
         }
-    }
-
-    /// 异步可取消的探测（Swift Concurrency）：支持 TaskGroup 并发与取消，不阻塞调用线程。
-    /// 使用 URLSession 异步 API，支持 Task 取消与超时；本地回环通常毫秒级返回。
-    private static func probeAsync(_ url: URL, timeout: TimeInterval = Timeouts.serverProbe) async -> Int? {
-        var request = URLRequest(url: url, timeoutInterval: timeout)
-        request.httpMethod = "HEAD"
-        do {
-            // URLSession.shared.data(for:) 支持异步与取消；超时由 timeoutInterval 控制
-            let (_, response) = try await URLSession.shared.data(for: request)
-            if Task.isCancelled { return nil }
-            return (response as? HTTPURLResponse)?.statusCode
-        } catch {
-            // 取消或网络失败均视为不可达，保持与同步版本一致语义
-            if Task.isCancelled { return nil }
-            return nil
-        }
-    }
-
-    /// 并发探测候选地址（仅用于诊断日志）：每个候选 0.5s 超时，汇总各地址可达性。
-    /// 注意：fetchurl 一律固定使用 127.0.0.1（见 start）——回环对本机监听器必然可达，
-    /// 不再按"首个可达者当选"。旧实现里若回环探测恰好被取消（其余地址先成功触发
-    /// cancelAll），日志被填成"已取消"、回环覆盖条件不成立，会误选 utun/VPN 接口地址，
-    /// SpringBoard 对该地址不可达，安装概率性失败。
-    private static func probeCandidatesConcurrently(candidates: [String], port: UInt16) async -> [String] {
-        let perCandidateTimeout: TimeInterval = 0.5
-        var logs = Array(repeating: "", count: candidates.count)
-
-        await withTaskGroup(of: (Int, String).self) { group in
-            for (idx, host) in candidates.enumerated() {
-                group.addTask {
-                    let url = URL(string: "http://\(host):\(port)")!
-                    let status = await probeAsync(url, timeout: perCandidateTimeout)
-                    let log = status.map { "\(host) -> HTTP \($0) ✅ 可达" } ?? "\(host) -> 不可达 ❌"
-                    return (idx, log)
-                }
-            }
-            for await (idx, log) in group {
-                logs[idx] = log
-            }
-        }
-        return logs.filter { !$0.isEmpty }
     }
 
     /// 等待上一个安装会话空闲（连续/批量安装防互踩）。满足其一即空闲：
@@ -272,22 +188,27 @@ final class LocalInstallServer {
             // localhost may resolve to ::1 or 127.0.0.1. Restrict both families to lo0.
             parameters.requiredInterfaceType = .loopback
             listener = try NWListener(using: parameters, on: endpointPort)
-        } else if localOnly {
+        } else {
+            // 即使联网获取清单，安装包也只由同一设备读取。
             parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: endpointPort)
             listener = try NWListener(using: parameters)
-        } else {
-            listener = try NWListener(using: parameters, on: endpointPort)
         }
         // 状态写入收敛到服务器串行队列（先登记再 start：并发 stop() 随时可以取消它）
         ServerQueue.shared.queue.sync {
             self.listener = listener
             self.servingIPA = ipaLocalURL
-            // 新会话：清空上一会话的传输完成标记（本会话的 EOF 由 sendFileChunks 重新写入）
+            // 对外清单无需包含用户文件名。旧链接即使碰巧复用了端口也不会取走新包。
+            self.payloadName = UUID().uuidString + ".ipa"
+            // 新会话：清空上一会话的传输完成标记（本会话的 EOF 由 sendFileChunk 重新写入）
             self.transferCompletedDate = nil
         }
 
-        listener.newConnectionHandler = { [weak self] connection in
-            self?.handleConnection(connection)
+        listener.newConnectionHandler = { [weak self, weak listener] connection in
+            guard let self, let listener, self.listener === listener else {
+                connection.cancel()
+                return
+            }
+            self.handleConnection(connection)
         }
 
         // start 是异步的：listener 需要进入 .ready 状态才会接受连接。
@@ -345,36 +266,18 @@ final class LocalInstallServer {
             throw AppError.installFailed(detail)
         }
 
-        // 候选地址探测仅用于日志诊断（回环 + 前两个接口 IP，0.5s 并发）。
-        // fetchurl 固定使用 127.0.0.1：回环对本机监听器必然可达（同设备 loopback
-        // 不经外部路由，不受 Wi-Fi/VPN/蜂窝接口变化影响），且不会把蜂窝 CGNAT /
-        // utun 地址暴露进 manifest。
-        var probeLogs = ["HTTPS 将在生成清单后自检"]
-        if tlsIdentity == nil {
-            let candidates: [String] = localOnly ? ["127.0.0.1"] : ["127.0.0.1"] + Array(Self.allLocalIPAddresses().prefix(2))
-            let holder = ProbeHolder()
-            let probeSemaphore = DispatchSemaphore(value: 0)
-            Task {
-                let logs = await Self.probeCandidatesConcurrently(candidates: candidates, port: port)
-                holder.logs = logs
-                probeSemaphore.signal()
-            }
-            _ = probeSemaphore.wait(timeout: .now() + 0.8)
-            probeLogs = holder.logs.isEmpty ? candidates.map { "\($0) -> 未探测" } : holder.logs
-        }
         let scheme = tlsIdentity == nil ? "http" : "https"
         let host = tlsIdentity == nil ? "127.0.0.1" : "localhost"
         let baseURL = URL(string: "\(scheme)://\(host):\(port)")!
-        ServerQueue.shared.queue.sync {
+        try ServerQueue.shared.queue.sync {
+            guard self.listener === listener else { throw AppError.installFailed("启动期间安装已取消") }
             self.independentSession = session
             self.lastBaseURL = baseURL
             self.isRunning = true
             self.startedDate = Date()
+            BackgroundAudioKeepAlive.shared.start(updatingSelf: updatingSelf)
         }
-        Logger.info("本地安装服务器已启动: \(host):\(port) (协议=\(scheme)) | 候选探测: \(probeLogs.joined(separator: ", "))")
-        // itms-services 打开后 App 将立即退到后台：启动静音音频保活，
-        // 让进程不被挂起，SpringBoard 才能连上本地服务器下载 manifest/ipa 。
-        BackgroundAudioKeepAlive.shared.start(updatingSelf: updatingSelf)
+        Logger.info("本地安装服务器已启动: \(host):\(port) (协议=\(scheme)，仅本机)")
 
         if localOnly { return baseURL }
         Task { [weak self] in
@@ -389,6 +292,13 @@ final class LocalInstallServer {
             }
         }
         return baseURL
+    }
+
+    func payloadURL(for base: URL) -> URL? {
+        ServerQueue.shared.queue.sync {
+            guard isRunning, base == lastBaseURL, let payloadName else { return nil }
+            return LoopbackDomain.payloadURL(base: base, filename: payloadName, independent: independentSession != nil)
+        }
     }
 
     func cacheManifest(_ data: Data) {
@@ -447,7 +357,9 @@ final class LocalInstallServer {
     @discardableResult
     func resetWaitingInstall(for ipa: URL, at now: Date = Date()) -> Bool {
         ServerQueue.shared.queue.sync {
-            guard isRunning, !isStarting, servingIPA == ipa, let opened = localManifestOpenedAt,
+            guard isRunning, !isStarting, ipa.isFileURL, let servingIPA,
+                  servingIPA.resolvingSymlinksInPath() == ipa.resolvingSymlinksInPath(),
+                  let opened = localManifestOpenedAt,
                   now.timeIntervalSince(opened) >= 15, receivedInstallRequest,
                   !receivedIPAGet, connections.isEmpty else { return false }
             stopOnServerQueue()
@@ -471,6 +383,7 @@ final class LocalInstallServer {
         listener?.cancel()
         listener = nil
         servingIPA = nil
+        payloadName = nil
         manifestData = nil
         localManifestOpenedAt = nil
         receivedInstallRequest = false
@@ -522,8 +435,8 @@ final class LocalInstallServer {
         // 有"收到新连接" → 说明网络可达，问题在后继的 HTTP 请求/安装进程；
         // 没有 → 说明 SpringBoard 根本没连过来（URL 被系统拦截 / 后台监听被挂起）。
         Logger.info("本地服务器收到新连接: \(connection.endpoint.debugDescription)")
-        connection.stateUpdateHandler = { [weak self] state in
-            guard let self = self else { return }
+        connection.stateUpdateHandler = { [weak self, weak connection] state in
+            guard let self, let connection, self.connections.contains(where: { $0 === connection }) else { return }
             switch state {
             case .ready:
                 Logger.info("本地服务器连接就绪 (.ready)")
@@ -552,13 +465,13 @@ final class LocalInstallServer {
     /// 循环累积接收请求头，直到出现 "\r\n\r\n" 或连接关闭。
     private func receiveRequest(connection: NWConnection, buffer: Data) {
         // 请求头上限 64KB：正常 HTTP GET 请求远小于该值，超出视为异常直接断开
-        guard buffer.count <= 65536 else {
+        guard buffer.count < 65536 else {
             Logger.info("本地服务器请求头超限，断开连接")
             connection.cancel()
             return
         }
-        connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, isComplete, error in
-            guard let self = self else { return }
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 65536 - buffer.count) { [weak self] data, _, isComplete, error in
+            guard let self, self.connections.contains(where: { $0 === connection }) else { return }
             if let error = error {
                 Logger.error("本地服务器连接错误: \(error)")
                 connection.cancel()
@@ -602,8 +515,7 @@ final class LocalInstallServer {
             sendAndClose(Data("HTTP/1.1 405 Method Not Allowed\r\nAllow: GET, HEAD\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8), connection: connection)
             return
         }
-        if path == "/manifest.plist" {
-            let manifest = manifestData ?? Data()
+        if path == "/manifest.plist", let manifest = manifestData {
             Logger.info("响应 manifest.plist: \(manifest.count) 字节")
             if !head && !request.lowercased().contains("\r\nx-ipa-self-test:") {
                 receivedInstallRequest = true
@@ -611,7 +523,7 @@ final class LocalInstallServer {
             }
             let response = httpResponse(status: 200, contentType: "application/xml", body: manifest, head: head)
             sendAndClose(response, connection: connection)
-        } else if path.hasSuffix(".ipa") {
+        } else if let payloadName, path == "/" + payloadName {
             receivedInstallRequest = true
             let ranged = request.lowercased().contains("\r\nrange:")
             ExternalDeliveryJournal.record("系统请求 IPA · " + (head ? "HEAD" : "GET") + (ranged ? " · 含 Range" : " · 无 Range"))
@@ -623,7 +535,7 @@ final class LocalInstallServer {
                 transferCompletedDate = nil
                 Logger.info("开始流式发送 IPA: \(servingIPA?.lastPathComponent ?? "unknown")")
             }
-            streamIPA(connection: connection, head: head)
+            streamIPA(connection: connection, head: head, session: payloadName)
         } else {
             Logger.info("未知路径 404: \(path)")
             let response = httpResponse(status: 404, contentType: "text/plain", body: Data("Not found".utf8), head: head)
@@ -632,101 +544,77 @@ final class LocalInstallServer {
     }
 
     /// 分块流式发送 IPA，避免把整个文件读入内存（常见 IPA 数百 MB）
-    private func streamIPA(connection: NWConnection, head: Bool) {
-        guard let ipaURL = servingIPA,
-              let handle = try? FileHandle(forReadingFrom: ipaURL) else {
+    private func streamIPA(connection: NWConnection, head: Bool, session: String) {
+        guard let ipaURL = servingIPA, let handle = try? FileHandle(forReadingFrom: ipaURL) else {
+            if !head { transferCompletedDate = Date() }
+            ExternalDeliveryJournal.record("安装包不存在或无法读取", level: .error)
             let response = httpResponse(status: 404, contentType: "text/plain", body: Data("IPA not found".utf8), head: head)
             sendAndClose(response, connection: connection)
             return
         }
-
-        let header = httpHeader(status: 200, contentType: "application/octet-stream",
-                                length: AppFileManager.shared.fileSize(at: ipaURL))
-        // A metadata probe never enters the file loop or changes the GET completion timer.
+        // 按已打开文件的长度发送，避免路径在传输期间被替换或文件被截断时误报完成。
+        guard let length = try? handle.seekToEnd(), length > 0, length <= UInt64(Int64.max),
+              (try? handle.seek(toOffset: 0)) != nil else {
+            try? handle.close()
+            if !head { transferCompletedDate = Date() }
+            ExternalDeliveryJournal.record("安装包为空或无法取得长度", level: .error)
+            sendAndClose(httpResponse(status: 500, contentType: "text/plain", body: Data(), head: head), connection: connection)
+            return
+        }
+        let header = httpHeader(status: 200, contentType: "application/octet-stream", length: Int64(length))
         if head {
             try? handle.close()
             sendAndClose(header, connection: connection)
             return
         }
-        connection.send(content: header, completion: .contentProcessed { [weak self] error in
-            guard let self = self, error == nil else {
-                // 头部发送失败（对端已断开/连接被取消）：关闭句柄并断开，
-                // 绝不进入分块发送循环
+        sendFileChunk(header, remaining: length, from: handle, connection: connection, session: session)
+    }
+
+    private func sendFileChunk(_ data: Data, remaining: UInt64, from handle: FileHandle,
+                               connection: NWConnection, session: String) {
+        connection.send(content: data, completion: .contentProcessed { [weak self] error in
+            // stop 后的旧连接回调不能修改下一次安装的时间戳或触发它的清理。
+            guard let self, self.payloadName == session else {
                 try? handle.close()
                 connection.cancel()
-                // 与 sendFileChunks 失败分支同理：对端断开即本会话已死亡，
-                // 须记录传输结束时刻，否则批量安装的下一个"等空闲"会空转到
-                // 15 分钟硬上限。完成回调运行在服务器串行队列，直接写安全。
-                if error != nil {
-                    self?.transferCompletedDate = Date()
-                    ExternalDeliveryJournal.record("IPA 传输中断（头部发送失败）: \(error!.localizedDescription)", level: .error)
-                }
                 return
             }
-            self.sendFileChunks(from: handle, connection: connection)
+            self.lastActivityDate = Date()
+            if let error {
+                self.endTransfer(handle, connection: connection, failure: "对端断开，\(error.localizedDescription)")
+                return
+            }
+            guard remaining > 0 else {
+                self.endTransfer(handle, connection: connection, failure: nil)
+                return
+            }
+            do {
+                let size = Int(min(remaining, 256 * 1024))
+                guard let next = try handle.read(upToCount: size), !next.isEmpty else {
+                    self.endTransfer(handle, connection: connection, failure: "源文件提前结束，还差 \(remaining) 字节")
+                    return
+                }
+                self.sendFileChunk(next, remaining: remaining - UInt64(next.count),
+                                   from: handle, connection: connection, session: session)
+            } catch {
+                self.endTransfer(handle, connection: connection, failure: "读取源文件失败，\(error.localizedDescription)")
+            }
         })
     }
 
-    private func sendFileChunks(from handle: FileHandle, connection: NWConnection) {
-        // 流式发送也是安装活动：SpringBoard 对 .ipa 只发一次 GET，整个下载期间
-        // 不再产生任何新请求——不在分块循环里刷新活动时间戳的话，超过活动窗口
-        // 的大包传输会被回前台判定/保活超时误判为"无活动"而中断（多 GB 包、
-        // 慢速磁盘即可超过 150/240 秒）。本方法运行在服务器串行队列，直接写。
-        lastActivityDate = Date()
-        let chunkSize = 256 * 1024
-        // read(upToCount:) 是 throwing API（iOS 13.4+）：I/O 错误（非 EOF）时抛错，
-        // 旧实现 readData(ofLength:) 对 I/O 错误直接抛 ObjC 异常且未捕获 → 进程崩溃
-        // （EOF 返回 nil）。读错误单独收尾（关句柄 + 断开 + 失败留痕）——绝不与 EOF
-        // 一样记成"IPA 传输完成"，否则诊断时无法区分真完成与源文件读取失败。
-        let data: Data
-        do {
-            data = try handle.read(upToCount: chunkSize) ?? Data()
-        } catch {
-            transferCompletedDate = Date()
-            try? handle.close()
-            self.connections.removeAll { $0 === connection }
-            connection.cancel()
-            Logger.error("本地服务器读取 IPA 失败: \(error.localizedDescription)")
-            ExternalDeliveryJournal.record("IPA 传输中断（读取源文件失败: \(error.localizedDescription)）", level: .error)
+    private func endTransfer(_ handle: FileHandle, connection: NWConnection, failure: String?) {
+        transferCompletedDate = Date()
+        try? handle.close()
+        connections.removeAll { $0 === connection }
+        connection.cancel()
+        if let failure {
+            ExternalDeliveryJournal.record("IPA 传输中断（\(failure)）", level: .error)
             return
         }
-        if data.isEmpty {
-            // 整个 IPA 已完整发出：记录 EOF 时刻。连续安装的下一个 start()
-            // 据此判定"上一个会话已空闲"（见 waitForPreviousInstallIdle）。
-            transferCompletedDate = Date()
-            ExternalDeliveryJournal.record("IPA 传输完成，等待系统安装", level: .ok)
-            if connections.contains(where: { $0 === connection }) {
-                let token = UUID()
-                completedTransfer = token
-                finishTransferWhenIdle(token)
-            }
-            try? handle.close()
-            self.connections.removeAll { $0 === connection }
-            connection.cancel()
-            return
-        }
-        connection.send(content: data, completion: .contentProcessed { [weak self] error in
-            guard let self = self, error == nil else {
-                // 发送失败（用户在系统弹窗取消安装 / 连接被 stop() 取消 / 网络切换）：
-                // 立即停止读取。旧实现忽略 error 继续递归，会把整个 IPA 从磁盘读完、
-                // 发起几百次注定失败的 send（耗 IO/CPU/电量，句柄也迟迟不关）。
-                // 注意：此处 self 可能已释放，不触碰 connections（连接取消后由
-                // stateUpdateHandler 的 .cancelled 分支在服务器队列上移除）。
-                try? handle.close()
-                connection.cancel()
-                // 对端断开即本次安装会话已死亡：与 EOF 分支同样记录传输结束时刻，
-                // 否则连续安装的下一个"等空闲"永远等不到标记，空转到 15 分钟硬上限。
-                // 仅在真发送失败时写（weak self 失效但未出错时无事可做）；完成回调
-                // 运行在服务器串行队列，与 EOF 分支一致直接写。连接被本方 stop()
-                // 取消时多写一次无害：stop 已置 isRunning=false，判定照样视为空闲。
-                if error != nil {
-                    self?.transferCompletedDate = Date()
-                    ExternalDeliveryJournal.record("IPA 传输中断（对端断开: \(error!.localizedDescription)）", level: .error)
-                }
-                return
-            }
-            self.sendFileChunks(from: handle, connection: connection)
-        })
+        ExternalDeliveryJournal.record("IPA 传输完成，等待系统安装", level: .ok)
+        let token = UUID()
+        completedTransfer = token
+        finishTransferWhenIdle(token)
     }
 
     private func sendAndClose(_ response: Data, connection: NWConnection) {
@@ -763,12 +651,14 @@ final class LocalInstallServer {
         switch status {
         case 200: statusText = "OK"
         case 404: statusText = "Not Found"
+        case 500: statusText = "Internal Server Error"
         default: statusText = "Error"
         }
 
         var header = "HTTP/1.1 \(status) \(statusText)\r\n"
         header += "Content-Type: \(contentType)\r\n"
         header += "Content-Length: \(length)\r\n"
+        header += "Cache-Control: no-store\r\n"
         header += "Connection: close\r\n"
         header += "\r\n"
 

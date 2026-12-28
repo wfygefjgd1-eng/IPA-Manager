@@ -155,7 +155,7 @@ final class ShareViewController: UIViewController {
                     // 接收三步：复制（UUID 命名）→ 创建任务 JSON → 读回验证。
                     // 三步全部成功才算接收完成；任务未持久化绝不结束请求，
                     // 否则会出现"有时候能用有时候没反应/主 App 找不到文件"
-                    let (dest, storedName) = try AppGroup.saveIncomingFile(at: url, preferredFileName: fileName)
+                    let (_, storedName) = try AppGroup.saveIncomingFile(at: url, preferredFileName: fileName)
                     let taskType = (fileName as NSString).pathExtension.lowercased()
                     let task = ImportTask(originalFileName: fileName, storedFileName: storedName, type: taskType)
                     guard ImportTaskStore.create(task) else {
@@ -249,7 +249,7 @@ final class ShareViewController: UIViewController {
         let fileName = Self.resolvedIncomingFileName(tempURL: url, provider: provider)
         do {
             // 接收三步：复制（UUID 命名）→ 创建任务 JSON → 读回验证（见 receiveFiles）
-            let (dest, storedName) = try AppGroup.saveIncomingFile(at: url, preferredFileName: fileName)
+            let (_, storedName) = try AppGroup.saveIncomingFile(at: url, preferredFileName: fileName)
             let taskType = (fileName as NSString).pathExtension.lowercased()
             let task = ImportTask(originalFileName: fileName, storedFileName: storedName, type: taskType)
             guard ImportTaskStore.create(task) else {

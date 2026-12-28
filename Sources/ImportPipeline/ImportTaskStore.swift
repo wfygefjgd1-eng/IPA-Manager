@@ -18,17 +18,26 @@ enum ImportTaskStore {
         container.url.appendingPathComponent(tasksDir, isDirectory: true)
     }
 
+    /// 只接收 Incoming 下的单个普通文件。旧版缺省字段不得指向目录本身。
+    private static func sourceFile(named name: String, in incoming: URL) -> URL? {
+        guard !name.isEmpty, name != ".", name != "..", !name.contains("/"),
+              !name.utf8.contains(0) else { return nil }
+        let file = incoming.appendingPathComponent(name)
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: file.path),
+              attributes[.type] as? FileAttributeType == .typeRegular else { return nil }
+        return file
+    }
+
     // MARK: - 创建（扩展侧）
 
-    /// 在文件落盘后创建任务记录：写入全部可用容器并读回验证（主容器必须
-    /// 读回一致），任何容器都没有成功时返回 false——扩展据此判定投递失败，
-    /// 绝不在任务未持久化时结束请求。
+    /// 只有同一容器内的源文件与任务记录均已落盘，才算投递成功。
     @discardableResult
-    static func create(_ task: ImportTask) -> Bool {
+    static func create(_ task: ImportTask, containers: [AppGroup.Container] = AppGroup.usableContainers()) -> Bool {
         guard let data = try? JSONEncoder().encode(task) else { return false }
         var wrote = false
-        for container in AppGroup.usableContainers() {
+        for container in containers {
             let dir = tasksDirectoryURL(in: container)
+            guard sourceFile(named: task.storedFileName, in: dir.deletingLastPathComponent()) != nil else { continue }
             do {
                 try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             } catch {
@@ -58,10 +67,10 @@ enum ImportTaskStore {
     /// 容器对用户不可见、无任何其它出口，不清扫就是永久滞留（GB 级 IPA 的失败
     /// 导入 = 永久 GB 级泄漏）。孤儿文件（扩展写文件成功但任务 JSON 写失败的
     /// 残迹）按文件 mtime 超窗删除。
-    static func scanClaimableTasks() -> [(task: ImportTask, fileURL: URL)] {
+    static func scanClaimableTasks(containers: [AppGroup.Container] = AppGroup.usableContainers()) -> [(task: ImportTask, fileURL: URL)] {
         var byID: [UUID: (task: ImportTask, fileURL: URL)] = [:]
         let now = Date()
-        for container in AppGroup.usableContainers() {
+        for container in containers {
             let dir = tasksDirectoryURL(in: container)
             guard let files = try? FileManager.default.contentsOfDirectory(
                 at: dir, includingPropertiesForKeys: [.contentModificationDateKey],
@@ -91,13 +100,12 @@ enum ImportTaskStore {
                     staleJSONs.append(jsonURL)
                     continue
                 }
-                let fileURL = incomingDir.appendingPathComponent(task.storedFileName)
-                referencedNames.insert(task.storedFileName)
-                guard FileManager.default.fileExists(atPath: fileURL.path) else {
+                guard let fileURL = sourceFile(named: task.storedFileName, in: incomingDir) else {
                     // 源文件已结算删除：任务生命周期已结束，清理 JSON
                     staleJSONs.append(jsonURL)
                     continue
                 }
+                referencedNames.insert(task.storedFileName)
                 switch task.status {
                 case .pending, .processing, .copied:
                     if byID[task.id] == nil {
@@ -140,10 +148,11 @@ enum ImportTaskStore {
     }
 
     /// 更新任务状态（全部存有该任务的容器同步写，best-effort）
-    static func update(task: ImportTask) {
+    static func update(task: ImportTask, containers: [AppGroup.Container] = AppGroup.usableContainers()) {
         guard let data = try? JSONEncoder().encode(task) else { return }
-        for container in AppGroup.usableContainers() {
+        for container in containers {
             let url = tasksDirectoryURL(in: container).appendingPathComponent(task.id.uuidString + ".json")
+            guard FileManager.default.fileExists(atPath: url.path) else { continue }
             try? data.write(to: url, options: .atomic)
         }
     }
@@ -151,9 +160,10 @@ enum ImportTaskStore {
     /// 结算钩子：导入流水线成功/失败后回写任务终态。
     /// 成功 → completed（源文件已由结算删除，JSON 随 scanClaimableTasks 清理）；
     /// 失败 → failed + 原因（源文件保留，任务列表可见，用户可重新分享重试）。
-    static func finish(taskID: UUID?, succeeded: Bool, note: String) {
+    static func finish(taskID: UUID?, succeeded: Bool, note: String,
+                       containers: [AppGroup.Container] = AppGroup.usableContainers()) {
         guard let taskID else { return }
-        for container in AppGroup.usableContainers() {
+        for container in containers {
             let url = tasksDirectoryURL(in: container).appendingPathComponent(taskID.uuidString + ".json")
             guard let data = try? Data(contentsOf: url),
                   var task = try? JSONDecoder().decode(ImportTask.self, from: data) else { continue }

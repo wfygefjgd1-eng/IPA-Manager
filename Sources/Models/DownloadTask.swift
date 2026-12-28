@@ -34,13 +34,18 @@ struct DownloadTask: Identifiable, Codable, Hashable {
     mutating func restoreCompletedPath(in folder: URL) {
         guard status == .completed else { return }
         if !destinationPath.isEmpty {
-            if FileManager.default.fileExists(atPath: destinationPath) { return }
             let previous = URL(fileURLWithPath: destinationPath)
             let file = folder.appendingPathComponent(previous.lastPathComponent)
-            if let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
-               values.isRegularFile == true, let size = values.fileSize,
-               totalBytes <= 0 || Int64(size) == totalBytes {
+            if let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
+               values.isRegularFile == true, values.isSymbolicLink != true, let size = values.fileSize, size > 0 {
+                guard totalBytes <= 0 || Int64(size) == totalBytes else {
+                    status = .failed
+                    error = "文件大小与下载记录不符"
+                    return
+                }
                 destinationPath = file.path
+                totalBytes = Int64(size)
+                receivedBytes = Int64(size)
                 return
             }
         }

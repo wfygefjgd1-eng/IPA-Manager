@@ -173,7 +173,7 @@ enum Logger {
         } else {
             lines.append("分享扩展：已安装 \(appexURLs.count) 个")
         }
-        let mainGroup = AppGroup.resolvedIdentifier()
+        let mainGroups = Set(AppGroup.usableContainers().map(\.identifier))
         // 主 App 自身描述文件里的组（与扩展的逐个比对，揪出“组错位”）
         let mainProfileURL = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision")
         let mainProfileGroups = Self.groupsInMobileProvisionFile(mainProfileURL)
@@ -184,7 +184,7 @@ enum Logger {
         if let mainProfileURL {
             let ident = Self.provisionIdentityInfo(mainProfileURL)
             if let appID = ident.appID {
-                lines.append("主 App 描述文件AppID：\(appID)\(Self.appexAppIDVerdict(profileAppID: appID, appexBid: Bundle.main.bundleIdentifier))")
+                lines.append("主 App 描述文件AppID：\(appID)\(Self.appIDVerdict(profileAppID: appID, bundleID: Bundle.main.bundleIdentifier, isExtension: false))")
             } else {
                 lines.append("主 App 描述文件AppID：读不到（描述文件损坏或非标准结构！）")
             }
@@ -244,18 +244,19 @@ enum Logger {
             //    必须逐项核对。
             let ident = Self.provisionIdentityInfo(extProfileURL)
             if let appID = ident.appID {
-                lines.append("  描述文件AppID：\(appID)\(Self.appexAppIDVerdict(profileAppID: appID, appexBid: appexBid))")
+                lines.append("  描述文件AppID：\(appID)\(Self.appIDVerdict(profileAppID: appID, bundleID: appexBid, isExtension: true))")
             } else if FileManager.default.fileExists(atPath: extProfileURL.path) {
-                lines.append("  描述文件AppID：读不到（描述文件损坏或非标准结构，iOS 会拒载！）")
+                lines.append("  描述文件AppID：读不到，请检查描述文件格式")
             }
             if let exp = ident.expiresText {
                 lines.append("  描述文件有效期至：\(exp)\(ident.expired == true ? "（⚠️已过期，iOS 会拒载！）" : "")")
             }
-            if extGroups.isEmpty {
-                lines.append("  ⚠️ 扩展内没有 embedded.mobileprovision：iOS 17+ 会拒绝加载无描述文件的扩展（分享入口点了毫无反应的直接原因）。zsign 旧版只给主 App 写描述文件，用修复后的本引擎重签即可把描述文件补进每个扩展。")
-            }
-            if let mainGroup, !extGroups.isEmpty, !extGroups.contains(mainGroup) {
-                lines.append("  ⚠️组错位：该扩展的描述文件里没有主 App 正在用的组，主 App 永远读不到它存的文件！")
+            if !FileManager.default.fileExists(atPath: extProfileURL.path) {
+                lines.append("  ⚠️ 扩展缺少 embedded.mobileprovision，请核对签名产物。")
+            } else if extGroups.isEmpty {
+                lines.append("  未读到扩展的 App Group，请检查描述文件授予的权限。")
+            } else if !mainGroups.isEmpty && mainGroups.isDisjoint(with: extGroups) {
+                lines.append("  ⚠️ 扩展的描述文件与主应用可用的共享容器没有交集，请核对 App Group。")
             }
         }
 
@@ -264,11 +265,8 @@ enum Logger {
         if let extLog = AppGroup.readAllExtensionLogs() {
             lines.append(extLog)
         } else {
-            lines.append("（无扩展日志——扩展从未成功写入共享容器。按可能性排查：")
-            lines.append("1) 分享时点的是「拷贝到 IPA GaN」入口：该入口走文档投递、不经过扩展，无扩展日志属正常——请改点分享面板里的「IPA GaN」扩展面板入口（或动作区「IPA GaN 接收」）再试；")
-            lines.append("2) 扩展被系统拒绝加载：见上方逐个 appex 的「签名」「描述文件组」检查，任一「无 _CodeSignature」「描述文件组：无/读不到」或「组错位」都会让入口不可用——请用保留扩展的签名方式重签（例如用本 App 的签名引擎签本 App）；")
-            lines.append("3) 共享容器整体不可用：见上方「共享容器与投递通道自检」的逐组探针结果。")
-            lines.append("）")
+            lines.append("尚未读到扩展日志。「拷贝到 IPA GaN」走系统文档投递，不会产生扩展日志。")
+            lines.append("使用「IPA GaN 分享」或「IPA GaN 接收」后仍无日志时，请检查扩展签名、描述文件和共享容器。")
         }
 
         lines.append("")
@@ -307,21 +305,21 @@ enum Logger {
         return (appID, expText, expired)
     }
 
-    /// 核对描述文件 AppID 与扩展 BundleID 是否一致（精确匹配或通配符覆盖）。
-    /// 描述文件 AppID 形如 TEAM.com.ipamanager.app.Share（首段为 TeamID）。
-    private static func appexAppIDVerdict(profileAppID: String, appexBid: String?) -> String {
-        guard let appexBid, !appexBid.isEmpty else { return "" }
-        let parts = profileAppID.split(separator: ".", maxSplits: 1)
-        guard parts.count == 2 else { return "（⚠️AppID 结构异常，iOS 会拒载！）" }
-        let bidPart = String(parts[1])
-        if bidPart == appexBid { return "（与扩展一致）" }
-        if bidPart.hasSuffix(".*"),
-           appexBid.hasPrefix(String(bidPart.dropLast(2)) + ".") || String(bidPart.dropLast(2)) == appexBid {
-            return "（通配符覆盖）"
+    /// 只比对描述文件声明的范围。系统实际加载结果还受签名和权限影响。
+    static func appIDVerdict(profileAppID: String, bundleID: String?, isExtension: Bool) -> String {
+        guard let bundleID, !bundleID.isEmpty else { return "（无法读取 Bundle ID）" }
+        let parts = profileAppID.split(separator: ".", maxSplits: 1, omittingEmptySubsequences: false)
+        guard parts.count == 2, !parts[0].isEmpty, !parts[1].isEmpty else {
+            return "（⚠️ App ID 结构异常）"
         }
-        // 主 App 的描述文件被塞进扩展是最常见的第三方重签失误：组可能碰巧一致
-        // 但 AppID 不对，iOS 照样拒载，且“描述文件组”检查完全看不出来
-        return "（⚠️与扩展 BundleID \(appexBid) 不匹配，iOS 会拒载该扩展！）"
+        let target = isExtension ? "扩展" : "主应用"
+        let pattern = String(parts[1])
+        if pattern == bundleID { return "（与\(target)一致）" }
+        if pattern == "*" || (pattern.hasSuffix(".*") && bundleID.hasPrefix(String(pattern.dropLast())) &&
+            bundleID.count > pattern.count - 1) {
+            return "（通配符覆盖\(target)）"
+        }
+        return "（⚠️ 与\(target) Bundle ID \(bundleID) 不匹配）"
     }
 
     /// 激活规则摘要：字符串谓词原样打印；字典只列键（全量打印太长）。

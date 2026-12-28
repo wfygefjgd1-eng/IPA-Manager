@@ -11,6 +11,8 @@ enum InstallDNS {
     private static let queue = DispatchQueue(label: "IPA.GaN.LocalRecord")
     private static var token: UUID?
     private static var status: Int32?
+    private static var registration: DispatchGroup?
+    private static let timedOut: Int32 = -1
     private static var generation = UUID()
     private static var retried = false
 
@@ -45,8 +47,22 @@ enum InstallDNS {
         }
     }
 
+    // 只在 DNS-SD 串行队列上创建、完成等待。所有并发检查共享同一次注册结果。
+    private static func beginWaiting() {
+        guard registration == nil else { return }
+        let group = DispatchGroup()
+        group.enter()
+        registration = group
+    }
+
+    private static func endWaiting() {
+        registration?.leave()
+        registration = nil
+    }
+
     private static func clearRecord() {
         gan_remove_install_record()
+        endWaiting()
         generation = UUID()
         token = nil
         status = nil
@@ -62,6 +78,7 @@ enum InstallDNS {
     private static func register() {
         generation = UUID()
         status = nil
+        beginWaiting()
         let code = gan_register_install_record(queue) { result in
             InstallDNS.handleRegistration(result)
         }
@@ -72,9 +89,13 @@ enum InstallDNS {
     private static func handleRegistration(_ result: Int32) {
         status = result
         ExternalDeliveryJournal.record("本机 .local 双栈注册回调 " + String(result))
-        guard result == -65569, sessions > 0, !retried else { return }
+        guard result == -65569, sessions > 0, !retried else {
+            endWaiting()
+            return
+        }
         retried = true
         status = nil
+        beginWaiting()
         let previous = generation
         queue.async {
             guard generation == previous, sessions > 0, token != nil else { return }
@@ -116,18 +137,27 @@ enum InstallDNS {
     }
 
     private static func waitForRegistration() throws -> UUID {
-        for _ in 0..<60 {
-            let (id, code, active) = queue.sync { (generation, status, token != nil) }
+        // 模拟器冷启动或系统切换网络时，注册回调可能晚于三秒。等回调直接唤醒，
+        // 到期时在同一队列上再检查一次，避免把刚收到的成功结果改成超时。
+        let deadline = DispatchTime.now() + 6
+        while true {
+            let (id, code, active, pending) = queue.sync { (generation, status, token != nil, registration) }
             guard active else { throw AppError.installFailed("本机注册已取消") }
             if let code {
+                guard code != timedOut else { throw AppError.installFailed("未收到系统的 .local 注册回调") }
                 guard code == 0 else {
                     throw AppError.installFailed("本机 .local 注册失败（" + String(code) + "）")
                 }
                 return id
             }
-            Thread.sleep(forTimeInterval: 0.05)
+            guard let pending else { throw AppError.installFailed("本机注册已取消") }
+            if pending.wait(timeout: deadline) == .timedOut {
+                queue.sync {
+                    guard registration === pending, status == nil else { return }
+                    status = timedOut
+                    endWaiting()
+                }
+            }
         }
-        queue.sync { if status == nil { status = -1 } }
-        throw AppError.installFailed("未收到系统的 .local 注册回调")
     }
 }

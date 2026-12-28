@@ -255,8 +255,8 @@ enum AppGroup {
     ///   任一容器成功即保证主 App 扫得到（读取侧枚举全部容器）。
     /// - Returns: 主容器落盘 URL 与存储名（任务记录引用）
     @discardableResult
-    static func saveIncomingFile(at sourceURL: URL, preferredFileName: String? = nil) throws -> (url: URL, storedFileName: String) {
-        let containers = usableContainers()
+    static func saveIncomingFile(at sourceURL: URL, preferredFileName: String? = nil,
+                                 containers: [Container] = usableContainers()) throws -> (url: URL, storedFileName: String) {
         guard !containers.isEmpty else {
             throw NSError(
                 domain: "AppGroup", code: 1,
@@ -267,17 +267,21 @@ enum AppGroup {
         let size = (attrs?[.size] as? Int64) ?? 0
         appendExtensionLog("[receive] 源=\(sourceURL.lastPathComponent) 大小=\(size)B 目标容器=\(containers.count)个")
         var primaryDestination: URL?
-        var primaryStoredName = ""
+        // 多个容器共用一份任务 JSON，副本必须与记录中的存储名一致。
+        var baseName = (preferredFileName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if baseName.isEmpty { baseName = sourceURL.lastPathComponent }
+        baseName = (baseName as NSString).lastPathComponent
+        if baseName.isEmpty { baseName = "shared-file" }
+        let storedName = "\(UUID().uuidString)-\(baseName)"
         var failures: [String] = []
         for container in containers {
             // 主容器未成功前逐个尝试；成功后仅小文件继续向其余容器冗余
             if primaryDestination != nil && size > fanOutMaxBytes { break }
             appendExtensionLog("[copy] 开始复制 → 组 \(container.identifier)")
             do {
-                let (dest, storedName) = try copyIntoIncoming(of: container, sourceURL: sourceURL, preferredFileName: preferredFileName)
+                let dest = try copyIntoIncoming(of: container, sourceURL: sourceURL, storedName: storedName)
                 if primaryDestination == nil {
                     primaryDestination = dest
-                    primaryStoredName = storedName
                     appendExtensionLog("[copy] 复制成功（主容器 组 \(container.identifier)）：\(dest.lastPathComponent)")
                 } else {
                     appendExtensionLog("[copy] 冗余复制成功（组 \(container.identifier)）：\(dest.lastPathComponent)")
@@ -294,22 +298,17 @@ enum AppGroup {
                     + failures.joined(separator: "\n")]
             )
         }
-        return (primaryDestination, primaryStoredName)
+        return (primaryDestination, storedName)
     }
 
     /// 单容器 Incoming 复制：UUID 前缀命名保证不与任何既有文件冲突。
     /// 复制返回 ≠ 可靠落盘——复制后必须校验目标存在、大于 0 字节且与源等大，
     /// 否则删除半成品并抛错（扩展绝不把未落盘当成功后结束请求）。
-    private static func copyIntoIncoming(of container: Container, sourceURL: URL, preferredFileName: String?) throws -> (url: URL, storedFileName: String) {
+    private static func copyIntoIncoming(of container: Container, sourceURL: URL, storedName: String) throws -> URL {
         guard let incoming = ensureIncomingURL(in: container) else {
             throw NSError(domain: "AppGroup", code: 3,
                           userInfo: [NSLocalizedDescriptionKey: "Incoming 目录创建失败"])
         }
-        var baseName = (preferredFileName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        if baseName.isEmpty { baseName = sourceURL.lastPathComponent }
-        baseName = (baseName as NSString).lastPathComponent
-        if baseName.isEmpty { baseName = "shared-file" }
-        let storedName = "\(UUID().uuidString)-\(baseName)"
         let dest = incoming.appendingPathComponent(storedName)
         try FileManager.default.copyItem(at: sourceURL, to: dest)
         let srcSize = ((try? FileManager.default.attributesOfItem(atPath: sourceURL.path))?[.size] as? Int64) ?? -1
@@ -321,7 +320,7 @@ enum AppGroup {
                 userInfo: [NSLocalizedDescriptionKey: "落盘校验失败（源 \(srcSize)B / 目标 \(destSize)B）"]
             )
         }
-        return (dest, storedName)
+        return dest
     }
 
     /// 共享容器完全不可用时的用户可读诊断（扩展 UI 与错误信息共用）。

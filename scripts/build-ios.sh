@@ -16,14 +16,21 @@ if [[ "${!#}" == test-without-building ]]; then
   }
 fi
 if [[ "${!#}" == test ]]; then
-  for case_name in testRestoreSigningChoice testCredentialFailuresAndRetryPolicy testDeviceIPASigningWithExtensions testCertificateZIPImport testImportRollback \
-    testSingleEntryExtraction testMixed214And218Data testUnindexed218PackagesOnly \
-    testMetadataReadOnLargeArchive testDownloadProgressIsRowLocal testInstallTransfer testTransferRetryReleasesServer testLocalInstallMode testLoopbackHTTPS testIndependentDNS testInstallAudioMixing testRetryAfterUnclaimedLocalManifest testHomeTabsAndAbout \
-    testShortcutsBookmarksAndSigningPreferences testAppIdentityAndBrandAsset \
-    testCertificateExpansionAtExpiry testCertificateRenewalAndUnknownExpiry testBookmarkPersistence \
-    testLegacy220Bookmarks testBrowserHistoryVisitsAndSearch testBrowserHistoryLimitsAndClearing \
-    testDelayedHistoryTitle testSavePresetToPersonalBookmarksAfter221Upgrade \
-    testBookmarkFailurePreservesSavedData testSaveBuiltInBookmarkAndRelaunch testManualBookmarkFromPlus; do
+  for case_name in testAppIdentityAndBrandAsset testCertificateExpansionAtExpiry testCertificateRenewalAndUnknownExpiry \
+    testBookmarkPersistence testLegacy220Bookmarks testSavePresetToPersonalBookmarksAfter221Upgrade \
+    testBookmarkFailurePreservesSavedData testBrowserHistoryVisitsAndSearch testBrowserHistoryLimitsAndClearing \
+    testDelayedHistoryTitle testIPAReadsMetadataAndOneIcon testMetadataReadOnLargeArchive \
+    testArchivedApplicationLayout testEmbeddedBundleIsNotSelectedAsMainApplication testSingleEntryExtraction \
+    testDamagedZIPRejectedDuringExtraction testZIPContainingIPA testImportRollback \
+    testUnindexed218PackagesOnly testManifestUsesArchiveIdentityAndServedPackageRoute testDownloadContentAndRecovery \
+    testShareDeliveryAcrossContainers testProvisioningDiagnostics testFailedInstallClearsProgress \
+    testRestoreSigningChoice testCredentialFailuresAndRetryPolicy testCertificateZIPImport \
+    testDeviceIPASigningWithExtensions testLocalInstallMode testRetryAfterUnclaimedLocalManifest \
+    testInstallSessionRoutes testTransferRetryReleasesServer testHTTPErrorDoesNotTriggerImport \
+    testInstallTransfer testInstallAudioMixing testLoopbackHTTPS \
+    testIndependentDNS testMixed214And218Data testCompletedDownloadSurvivesContainerChange \
+    testDownloadProgressIsRowLocal testHomeTabsAndAbout testManualBookmarkFromPlus \
+    testSaveBuiltInBookmarkAndRelaunch testShortcutsBookmarksAndSigningPreferences; do
     grep -E "Test Case .*${case_name}.* passed" "$log" >/dev/null || {
       echo "::error::Missing successful regression test $case_name"
       exit 1

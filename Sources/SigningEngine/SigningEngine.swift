@@ -220,7 +220,7 @@ final class SigningEngine: SigningEngineProtocol {
         }
 
         do {
-            guard let archive = try? Archive(url: stagingURL, accessMode: .read),
+            guard let archive = try? Archive(url: stagingURL, accessMode: .read, pathEncoding: nil),
                   let (entry, plist) = try? IPAParser().mainPlist(in: archive),
                   let bundleID = plist["CFBundleIdentifier"] as? String, !bundleID.isEmpty,
                   bundleIDOverride.isEmpty || bundleID == bundleIDOverride else {
@@ -568,7 +568,7 @@ final class SigningEngine: SigningEngineProtocol {
     /// 读 zip 条目判断顶层是否含 Payload/ 目录（只读中央目录，不解压实体，
     /// 对几百 MB 的 IPA 也足够快）。
     private func hasPayloadDirectory(in url: URL) -> Bool {
-        guard let archive = try? Archive(url: url, accessMode: .read) else {
+        guard let archive = try? Archive(url: url, accessMode: .read, pathEncoding: nil) else {
             // 打不开按“未知结构”处理：交给 zsign 自身报错更准确
             return true
         }

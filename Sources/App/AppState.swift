@@ -808,7 +808,7 @@ final class AppState: ObservableObject {
     func installApp(
         _ app: AppInfo,
         certificate: CertificateInfo,
-        onInstallOpened: (() -> Void)? = nil
+        completion: @escaping (Result<Void, Error>) -> Void
     ) throws {
         guard app.isSigned else {
             throw AppError.installFailed("应用尚未签名")
@@ -828,15 +828,15 @@ final class AppState: ObservableObject {
         if certificate.keychainIdentifier != nil {
             LocalInstallServer.shared.resetWaitingInstall(for: URL(fileURLWithPath: installPath))
         }
-        try Installer.shared.install(ipaPath: installPath, certificate: certificate, onInstallOpened: onInstallOpened)
+        try Installer.shared.install(ipaPath: installPath, certificate: certificate, completion: completion)
     }
 
     func installSignedPath(
         _ ipaPath: String,
         certificate: CertificateInfo,
-        onInstallOpened: (() -> Void)? = nil
+        completion: @escaping (Result<Void, Error>) -> Void
     ) throws {
-        try Installer.shared.install(ipaPath: ipaPath, certificate: certificate, onInstallOpened: onInstallOpened)
+        try Installer.shared.install(ipaPath: ipaPath, certificate: certificate, completion: completion)
     }
 
     /// 签名完成后是否自动返回桌面（设置开关，默认开）。
@@ -886,6 +886,8 @@ final class AppState: ObservableObject {
     }
 
     @Published var autoPipelineStatus: AutoPipelineStatus?
+    // 后台准备安装和延时收卡可能跨到下一次签名，只允许当前任务改写进度。
+    private var currentAutoInstallID: UUID?
 
     /// 一条龙计时起点（从导入开始计时，0.1 秒精度展示在弹窗上，随弹窗一起消失）。
     /// 生命周期覆盖导入→签名→安装全程：导入进度首次出现时登记；签名/安装接管时
@@ -928,6 +930,7 @@ final class AppState: ObservableObject {
 
     func clearPipelineStatus() {
         let apply = {
+            self.currentAutoInstallID = nil
             self.autoPipelineStatus = nil
             // 弹窗收场：计时随弹窗一起消失（此刻导入卡必已清除；若仍在则属
             // 多文件衔接，clearPipelineTimerIfIdle 的复查逻辑负责保留起点）
@@ -1038,6 +1041,7 @@ final class AppState: ObservableObject {
             return
         }
         isAutoSigning = true
+        currentAutoInstallID = nil
         currentAutoSignBundleID = app.bundleID
         setPipelineStatus(app.name, "正在签名…", "请保持 App 在前台，签名完成后自动发起安装", stage: .signing)
         Logger.info("自动签名开始: \(app.name)")
@@ -1070,36 +1074,46 @@ final class AppState: ObservableObject {
 
     /// 自动签名成功后：发起安装；若设置开启"签名完成自动返回桌面"，在 itms-services
     /// open 成功后延迟回桌面（iOS 随即弹出"是否安装"确认，省去手动点"返回"）。
-    private func autoSignAndInstallSucceeded(app: AppInfo, signedPath: String, certificate: CertificateInfo) {
+    func autoSignAndInstallSucceeded(app: AppInfo, signedPath: String, certificate: CertificateInfo) {
+        let requestID = UUID()
+        currentAutoInstallID = requestID
         // 发起安装阶段（本地服务器启动 + manifest 生成 + 预检，约 2-5 秒）也上屏：
         // 这段同样无反馈，是"空白后突然弹安装窗"观感的另一半来源
         setPipelineStatus(app.name, "正在发起安装…", "启动本地安装通道", stage: .installLaunching)
         ExternalDeliveryJournal.record("自动签名完成，发起安装: \(app.name)（\((signedPath as NSString).lastPathComponent)）")
         do {
-            try installSignedPath(signedPath, certificate: certificate) { [weak self] in
+            try installSignedPath(signedPath, certificate: certificate) { [weak self] result in
+                guard let self else { return }
+                if case .failure(let error) = result {
+                    if self.currentAutoInstallID == requestID { self.clearPipelineStatus() }
+                    self.showToast("\(app.name) 已签名，\(error.localizedDescription)")
+                    return
+                }
+                guard self.currentAutoInstallID == requestID else { return }
+                Logger.info("已打开系统安装链接: \(app.name)")
                 // itms-services open 成功后（主线程回调）才调度回桌面。此前固定 1.2s
                 // 计时从"发起安装请求"就开始跑，而本地服务器启动/元数据解析/manifest
                 // 生成常超 1.2s——App 先退到后台，open 随后才执行会被系统忽略
                 // （后台态 open 常被忽略），表现为"自动安装静默失败"。
-                guard let self = self else { return }
                 self.setPipelineStatus(app.name, "安装已发起", "请在系统弹窗点「安装」确认", stage: .installInitiated)
                 // 提示停留几秒后收卡（用户点确认/回桌面的时间足够看到结果）
                 DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
-                    self?.clearPipelineStatus()
+                    guard let self, self.currentAutoInstallID == requestID else { return }
+                    self.clearPipelineStatus()
                 }
                 // 批量队列未清空时不回桌面：保持前台逐个弹系统安装确认，最后一个
                 // 安装发起后才回桌面。
                 guard self.store.autoReturnHomeAfterSigningEnabled(), self.autoSignQueue.isEmpty else { return }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+                    guard self.currentAutoInstallID == requestID else { return }
                     // 延迟让用户看到"签名完成"的过渡，再回桌面等 iOS 弹安装提示
                     self.minimizeToHomeScreen()
                 }
             }
-            Logger.info("自动签名并安装已发起: \(app.name)")
         } catch {
             Logger.error("自动签名完成但安装失败: \(app.name) - \(error.localizedDescription)")
             clearPipelineStatus()
-            showToast("自动签名完成，安装失败：\(error.localizedDescription)")
+            showToast("自动签名完成，\(error.localizedDescription)")
         }
     }
 

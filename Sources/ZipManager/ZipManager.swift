@@ -50,7 +50,7 @@ final class ZipManager {
                 // → 被误判为"ZIP 文件已损坏或下载不完整"。
                 let targetURL = destinationURL.appendingPathComponent(entry.path)
                 do {
-                    try archive.extract(entry, to: targetURL)
+                    try extractChecked(entry, in: archive, to: targetURL)
                 } catch let error as CocoaError where error.code == .fileWriteFileExists {
                     // 条目目标已存在（重复条目/目录与文件同名）：unzipItem 内部
                     // createFile 对已存在文件是覆盖、createDirectory 幂等，不会抛；
@@ -112,13 +112,21 @@ final class ZipManager {
             try fileManager.removeItem(at: targetURL)
         }
         do {
-            try archive.extract(entry, to: targetURL)
+            try extractChecked(entry, in: archive, to: targetURL)
         } catch {
             try? fileManager.removeItem(at: targetURL)
             if Self.isDiskFull(error) {
                 throw ZipError.unknown("磁盘空间不足，无法完成解压。请清理存储空间后重试")
             }
             throw ZipError.corrupted("条目解压失败（\(entryPath)）：文件可能已损坏")
+        }
+    }
+
+    /// ZIPFoundation 返回实测 CRC，调用方负责与中央目录中的校验值比较。
+    private func extractChecked(_ entry: Entry, in archive: Archive, to target: URL) throws {
+        let crc = try archive.extract(entry, to: target)
+        guard entry.type != .file || crc == entry.checksum else {
+            throw ZipError.corrupted("压缩包条目校验失败，请重新下载")
         }
     }
 
@@ -140,7 +148,7 @@ final class ZipManager {
     /// 合并 zip-slip / symlink / 数量与体积上限检查，同时计算 totalBytes，
     /// 避免校验与解压各自再开一次 Archive 的多次遍历。
     private func validateAndGetArchive(at archiveURL: URL, collect: (Entry) -> Void = { _ in }) throws -> (Archive, UInt64) {
-        guard let archive = try? Archive(url: archiveURL, accessMode: .read) else {
+        guard let archive = try? Archive(url: archiveURL, accessMode: .read, pathEncoding: nil) else {
             throw ZipError.corrupted("ZIP 文件无法读取")
         }
         return (archive, try validateEntries(in: archive, collect: collect))
@@ -301,7 +309,7 @@ final class ZipManager {
                 // → 被误判为"ZIP 文件已损坏或下载不完整"。
                 let targetURL = destinationURL.appendingPathComponent(entry.path)
                 do {
-                    try archive.extract(entry, to: targetURL)
+                    try extractChecked(entry, in: archive, to: targetURL)
                 } catch let error as CocoaError where error.code == .fileWriteFileExists {
                     // 条目目标已存在（重复条目/目录与文件同名）：unzipItem 内部
                     // createFile 对已存在文件是覆盖、createDirectory 幂等，不会抛；
@@ -337,7 +345,10 @@ final class ZipManager {
         }
         defer { try? handle.close() }
 
-        let header = [UInt8](handle.readData(ofLength: Limits.zipHeaderReadLength))
+        guard let data = try? handle.read(upToCount: Limits.zipHeaderReadLength) else {
+            throw ZipError.notAZipFile("无法读取 ZIP 文件头")
+        }
+        let header = [UInt8](data)
         let isZipHeader = header == Self.localFileHeaderSignature
             || header == Self.emptyArchiveSignature
 
@@ -355,14 +366,14 @@ final class ZipManager {
         guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
         defer { try? handle.close() }
 
-        let data = handle.readData(ofLength: 512)
+        guard let data = try? handle.read(upToCount: 512) else { return false }
         let text = (String(data: data, encoding: .utf8)
             ?? String(data: data, encoding: .isoLatin1))?.lowercased()
         guard let lowercased = text else { return false }
 
         // HTML 检测：仅匹配标签起首（含括号/换行/空白），避免把"not found"、
         // "404" 等常见正常文本误判为 HTML 错误页（如 file_not_found.txt、v2.0.4 等）。
-        // 标记集合与 DownloadManager.classifyDownload 完全一致（"<head" 而非
+        // 标记集合与 DownloadManager.validatedDownload 完全一致（"<head" 而非
         // "<head>"：部分错误页写作 <header> 或标签带属性）。
         let markers = ["<!doctype", "<html", "<head", "<body"]
         return markers.contains { lowercased.contains($0) }

@@ -1,4 +1,5 @@
 import Foundation
+import ZIPFoundation
 
 final class DownloadManager: NSObject {
     static let shared = DownloadManager()
@@ -182,9 +183,6 @@ final class DownloadManager: NSObject {
             tasks[id]?.cancel()
             tasks.removeValue(forKey: id)
             clearTransientState(for: id)
-            pausingTaskIDs.remove(id)
-            resumeRequestedTaskIDs.remove(id)
-            resumedTaskIDs.remove(id)
             if let model = taskModels[id], model.status == .completed, !model.destinationPath.isEmpty {
                 try? AppFileManager.shared.deleteItem(at: URL(fileURLWithPath: model.destinationPath))
             }
@@ -199,6 +197,9 @@ final class DownloadManager: NSObject {
     private func clearTransientState(for id: UUID) {
         lastProgressPersistDate.removeValue(forKey: id)
         sizePersistedTasks.remove(id)
+        pausingTaskIDs.remove(id)
+        resumeRequestedTaskIDs.remove(id)
+        resumedTaskIDs.remove(id)
     }
 
     /// 更新内存模型并持久化（如自动导入成功后回填 resolvedBundleID）。
@@ -220,6 +221,9 @@ final class DownloadManager: NSObject {
 
         taskModels.restore(saved)
         let downloadsFolder = AppFileManager.shared.directoryURL(.downloads)
+        // 同名同大小的重复下载，也不能认领已归属其他任务的文件。
+        var claimed = Set(saved.filter { $0.status == .completed && !$0.destinationPath.isEmpty }
+            .map { URL(fileURLWithPath: $0.destinationPath).lastPathComponent })
         for var task in saved {
             switch task.status {
             case .completed:
@@ -231,7 +235,8 @@ final class DownloadManager: NSObject {
                 // 若 Downloads 目录已存在该任务的完成产物（同名或唯一化后缀），
                 // 直接按「已完成」恢复：不重建下载，否则启动后会整包重新下载，
                 // 又触发「下载完成后自动签名并安装」，导致重复签名、已签应用堆重复。
-                if let existing = existingCompletedFile(for: task) {
+                if let existing = Self.existingCompletedFile(for: task, in: downloadsFolder, excluding: claimed) {
+                    claimed.insert(existing.lastPathComponent)
                     var done = task
                     done.status = .completed
                     done.destinationPath = existing.path
@@ -262,45 +267,32 @@ final class DownloadManager: NSObject {
     /// 大小校验：中断前已通过 didWriteData 持久化过总大小时，文件大小必须一致才认领——
     /// 不同任务同名（GitHub release 泛型名极常见）时，旧实现会把别的任务的产物
     /// 错认领为本任务完成态（resumeData 被丢弃、显示的产物内容张冠李戴）。
-    private func existingCompletedFile(for task: DownloadTask) -> URL? {
-        guard !task.fileName.isEmpty else { return nil }
-        let dir = AppFileManager.shared.directoryURL(.downloads)
-        guard let files = try? FileManager.default.contentsOfDirectory(
-            at: dir, includingPropertiesForKeys: [.fileSizeKey]
-        ) else { return nil }
+    static func existingCompletedFile(for task: DownloadTask, in dir: URL, excluding claimed: Set<String>) -> URL? {
+        guard !task.fileName.isEmpty,
+              let files = try? FileManager.default.contentsOfDirectory(
+                at: dir, includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey]
+              ) else { return nil }
+        let base = (task.fileName as NSString).deletingPathExtension
+        let ext = (task.fileName as NSString).pathExtension
+        let prefix = base + "-"
+        let suffix = "." + ext
+        var candidate: URL?
         for file in files {
             let name = file.lastPathComponent
-            var matched: URL?
-            if name == task.fileName {
-                matched = file
-            } else {
-                let base = (task.fileName as NSString).deletingPathExtension
-                let ext = (task.fileName as NSString).pathExtension
-                // unique 后缀为 UUID().uuidString.prefix(8)（8 位 hex）
-                let prefix = "\(base)-"
-                if name.hasPrefix(prefix) && name.hasSuffix(".\(ext)") {
-                    let mid = name.dropFirst(prefix.count).dropLast(ext.count + 1)
-                    if mid.count == 8, mid.allSatisfy({ $0.isHexDigit }) {
-                        matched = file
-                    }
-                }
+            guard !claimed.contains(name) else { continue }
+            if name != task.fileName {
+                guard name.hasPrefix(prefix), name.hasSuffix(suffix) else { continue }
+                let mid = name.dropFirst(prefix.count).dropLast(suffix.count)
+                guard mid.count == 8, mid.allSatisfy({ $0.isHexDigit }) else { continue }
             }
-            guard let candidate = matched else { continue }
-            if task.totalBytes > 0 {
-                let size = (try? candidate.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
-                guard Int64(size) == task.totalBytes else {
-                    Logger.info("同名文件大小与任务总大小不符，跳过认领: \(name)")
-                    continue
-                }
-                // 磁盘文件大小与服务器声明总大小一致 = 产物本身可证完整，直接认领。
-                // 旧守卫还要求持久化 receivedBytes == totalBytes：但完成回调的进度
-                // 补满若被进程死亡打断（如安装自身导致 App 被替换），记录里就是
-                // 98% 的旧快照——按旧守卫会误判"未收满"而重新下载+重复安装
-                // （实测：zip 下载安装成功后重进 App，任务显示还差一点又要重装）。
-            }
-            return candidate
+            guard let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
+                  values.isRegularFile == true, values.isSymbolicLink != true, let size = values.fileSize, size > 0,
+                  task.totalBytes <= 0 || Int64(size) == task.totalBytes else { continue }
+            // 多个候选无法判定来源，保留断点继续下载。
+            guard candidate == nil else { return nil }
+            candidate = file
         }
-        return nil
+        return candidate
     }
 
     /// 为恢复的 downloading/paused 任务重建真实 sessionTask：
@@ -381,74 +373,42 @@ final class DownloadManager: NSObject {
             updated.error = error.localizedDescription
             Logger.error("下载文件移动失败: \(error.localizedDescription)")
             tasks.removeValue(forKey: id)
+            clearTransientState(for: id)
             taskModels[id] = updated
             persistTasks()
             return
         }
 
-        // 校验失败且可重试（HTML / 截断）时自动重下；本地移动失败等不重试。
-        var retryableFailure = false
-
+        let file = destination
+        let snapshot = updated
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            guard let self = self else { return }
-            // classifyDownload 内部已全部容错（FileHandle nil / read 失败 → .other），不抛错，
-            // 因此这里不再需要 do-catch（历史上 catch 分支不可达，只会触发编译警告）。
-            switch self.classifyDownload(at: destination.path) {
-            case .zip:
-                updated.status = .completed
-                // 下载已完整：resumeData 作废（已被 URLSession 消耗）。残留的旧
-                // resumeData 会让后续 retry/恢复路径误用失效断点（重建任务必失败）。
-                updated.resumeData = nil
-                // 进度补满 100%：didWriteData 的进度持久化是 5 秒节流快照，完成时
-                // 若不补满，恢复时任务显示"还差一点点"并被产物认领守卫误判未收满
-                // （实测触发重新下载+重复安装）
-                updated.receivedBytes = max(updated.receivedBytes, updated.totalBytes)
-            case .html:
-                updated.status = .failed
-                updated.error = "下载到的是网页而非文件（可能链接失效或被拦截），请检查链接后重试"
-                Logger.error("下载校验失败: \(updated.error ?? "")")
-                try? AppFileManager.shared.deleteItem(at: destination)
-                retryableFailure = true
-            case .other:
-                // 非 zip 且非 HTML 的完整下载（.tar/.apk/.tar.gz 等）按 completed 收尾：
-                // 任务显示完成，是否可导入交给自动导入环节给出中文原因——这里不应把
-                // 完整下载误判为"损坏"。只有确证截断（已知总大小且实际收到更少）才判
-                // failed 并自动重下；截断文件删掉，避免把坏文件留在下载目录。
-                if updated.totalBytes > 0 && updated.receivedBytes < updated.totalBytes {
-                    updated.status = .failed
-                    updated.error = "下载不完整，文件可能损坏"
-                    Logger.error("下载校验失败: \(updated.error ?? "")")
-                    try? AppFileManager.shared.deleteItem(at: destination)
-                    retryableFailure = true
-                } else {
-                    updated.status = .completed
-                    updated.resumeData = nil
-                    updated.receivedBytes = max(updated.receivedBytes, updated.totalBytes)
-                }
+            guard let self else { return }
+            let result = Self.validatedDownload(snapshot, at: file)
+            if result.status == .failed {
+                Logger.error("下载校验失败: \(result.error ?? "")")
+                try? AppFileManager.shared.deleteItem(at: file)
             }
-
             DispatchQueue.main.async {
                 // 竞态守卫：用户在后台校验期间取消/删除了任务（taskModels[id] 已移除），
                 // 不得把任务"复活"回列表，更不能触发自动导入/自动重试。
                 guard self.taskModels[id] != nil else {
                     // 文件已同步移入 Downloads（同卷 rename 已完成），但任务已删除：
                     // 目标文件不再被任何记录引用，清理掉避免堆积。
-                    if updated.status == .completed {
-                        try? AppFileManager.shared.deleteItem(at: destination)
+                    if result.status == .completed {
+                        try? AppFileManager.shared.deleteItem(at: file)
                     }
                     return
                 }
                 self.tasks.removeValue(forKey: id)
                 self.clearTransientState(for: id)
-                self.taskModels[id] = updated
+                self.taskModels[id] = result
                 self.persistTasks()
 
-                if updated.status == .completed {
-                    self.onDownloadComplete?(destination)
-                } else if retryableFailure,
-                          self.effectiveRetryCount(for: updated) < self.maxRetryCount {
-                    Logger.warning("下载内容校验失败，自动重试一次: \(updated.fileName)")
-                    self.retryDownload(id: id, model: updated)
+                if result.status == .completed {
+                    self.onDownloadComplete?(file)
+                } else if self.effectiveRetryCount(for: result) < self.maxRetryCount {
+                    Logger.warning("下载内容校验失败，自动重试一次: \(result.fileName)")
+                    self.retryDownload(id: id, model: result)
                 }
             }
         }
@@ -493,47 +453,41 @@ final class DownloadManager: NSObject {
         persistTasks()
     }
 
-    private enum DownloadContentKind {
-        case zip      // PK\x03\x04 → 正常的 zip/ipa
-        case html     // 网页错误页 / 拦截页
-        case other    // 截断或无法识别的数据
-    }
-
-    /// 读取文件头少量字节判断下载内容真实性（小 IO，主队列可接受）。
-    /// zip 分支额外校验文件尾 EOCD 记录：PK 头完好但缺中央目录/结束记录的
-    /// 截断文件（最常见的"下载不完整"形态）会被判为可重试的失败而非 completed。
-    private func classifyDownload(at path: String) -> DownloadContentKind {
-        guard let handle = FileHandle(forReadingAtPath: path) else { return .other }
-        defer { try? handle.close() }
-        let data = (try? handle.read(upToCount: Limits.downloadProbeLength)) ?? Data()
-        if data.isEmpty { return .other }
-        // 普通 zip (PK\x03\x04) 与 空 zip (PK\x05\x06) 都算有效压缩包，
-        // 与 ZipManager.validateZipHeader 的判断保持一致
-        if data.starts(with: [0x50, 0x4B, 0x03, 0x04])
-            || data.starts(with: [0x50, 0x4B, 0x05, 0x06]) {
-            return hasValidEndOfCentralDirectory(at: path) ? .zip : .other
+    /// 校验磁盘上的实际内容。没有 Content-Length 的任务也按实际字节数补齐进度。
+    static func validatedDownload(_ task: DownloadTask, at url: URL) -> DownloadTask {
+        var result = task
+        result.resumeData = nil
+        let size = AppFileManager.shared.fileSize(at: url)
+        func failure(_ message: String) -> DownloadTask {
+            result.status = .failed
+            result.destinationPath = ""
+            result.error = message
+            return result
         }
-        let text = String(data: data, encoding: .utf8)?.lowercased() ?? ""
-        // 与 ZipManager.hasHTMLPageContent 的 markers 完全一致：只保留真正的
-        // HTML 标签起首，避免 "v2.0.4" / "file_not_found.txt" 等常见正常文本
-        // 被误判为网页错误页
-        let htmlSignals = ["<!doctype", "<html", "<head", "<body"]
-        if htmlSignals.contains(where: { text.contains($0) }) { return .html }
-        return .other
-    }
-
-    /// 读取文件末尾 64KB 查找 EOCD 签名（PK\x05\x06）。EOCD 位于压缩包最末
-    /// 22+ 字节，注释可长达 65535 字节，读尾部 64KB 足够覆盖并容忍尾部差异。
-    private func hasValidEndOfCentralDirectory(at path: String) -> Bool {
-        guard let handle = FileHandle(forReadingAtPath: path) else { return false }
+        guard size > 0, let handle = try? FileHandle(forReadingFrom: url) else {
+            return failure("下载文件为空或无法读取")
+        }
         defer { try? handle.close() }
-        let fileSize = (try? handle.seekToEnd()) ?? 0
-        guard fileSize > 0 else { return false }
-        let tailLength = min(fileSize, Limits.downloadEOCTailLength)
-        try? handle.seek(toOffset: fileSize - tailLength)
-        let tail = (try? handle.read(upToCount: Int(tailLength))) ?? Data()
-        // EOCD 签名 0x50 0x4B 0x05 0x06（空 zip 也以该签名结尾，与头部校验一致）
-        return tail.range(of: Data([0x50, 0x4B, 0x05, 0x06]), options: [.backwards]) != nil
+        guard let data = try? handle.read(upToCount: Limits.downloadProbeLength), !data.isEmpty else {
+            return failure("无法读取下载文件")
+        }
+        if data.starts(with: [0x50, 0x4B, 0x03, 0x04]) || data.starts(with: [0x50, 0x4B, 0x05, 0x06]) {
+            // 有 ZIP 文件头、没有可读的中央目录时，不能作为普通文件触发自动导入。
+            guard (try? Archive(url: url, accessMode: .read, pathEncoding: nil)) != nil else {
+                return failure("压缩包不完整或已损坏，请重新下载")
+            }
+        } else {
+            let text = String(decoding: data, as: UTF8.self).lowercased()
+            if ["<!doctype", "<html", "<head", "<body"].contains(where: { text.contains($0) }) {
+                return failure("下载到的是网页而非文件（可能链接失效或被拦截），请检查链接后重试")
+            }
+        }
+        guard size >= task.totalBytes else { return failure("下载不完整，文件可能损坏") }
+        result.status = .completed
+        result.error = nil
+        result.totalBytes = size
+        result.receivedBytes = size
+        return result
     }
 
     /// 文件名净化：百分号解码、剔除控制字符、拒绝路径穿越与非法字符。
@@ -546,10 +500,7 @@ final class DownloadManager: NSObject {
             .map { String($0) }.joined()
         // 路径穿越/分隔符防御：显式拒绝含路径分隔符或 ".." 组件的名字，
         // 不依赖 appendingPathComponent 的行为（不同系统版本对内嵌 ".." 解析不同）。
-        let components = name.split(separator: "/").map(String.init)
-        if components.contains("..")
-            || name.contains("\\")
-            || components.count > 1
+        if name.contains("\\") || name.contains("/")
             || name == "." || name == ".." || name.isEmpty {
             name = "download"
         }
@@ -606,7 +557,7 @@ extension DownloadManager: URLSessionDownloadDelegate {
            let model = taskModels[id],
            model.totalBytes > 0, totalBytesExpectedToWrite > 0,
            model.receivedBytes > 0 {
-            let remainingSemantics = model.receivedBytes + totalBytesExpectedToWrite == model.totalBytes
+            let remainingSemantics = model.totalBytes - model.receivedBytes == totalBytesExpectedToWrite
             let fullTotalSemantics = totalBytesExpectedToWrite == model.totalBytes
                 && totalBytesWritten >= model.receivedBytes
             if !(remainingSemantics || fullTotalSemantics) {
@@ -653,6 +604,26 @@ extension DownloadManager: URLSessionDownloadDelegate {
         // 忽略回调，避免用占位模型（fileName 为空）把临时文件移动成 Downloads/download
         // 垃圾文件（临时文件由 URLSession 回收）。
         guard let model = taskModels[id] else { return }
+        // URLSession 也会把 4xx/5xx 的响应体作为临时文件交给这里。
+        if let http = downloadTask.response as? HTTPURLResponse,
+           !(200..<300).contains(http.statusCode) || [204, 205].contains(http.statusCode) {
+            tasks.removeValue(forKey: id)
+            clearTransientState(for: id)
+            if (http.statusCode == 416 && model.resumeData != nil || (500...599).contains(http.statusCode)),
+               effectiveRetryCount(for: model) < maxRetryCount {
+                retryDownload(id: id, model: model)
+                return
+            }
+            var failed = model
+            failed.status = .failed
+            failed.destinationPath = ""
+            failed.resumeData = nil
+            failed.error = "服务器未返回文件（HTTP \(http.statusCode)）"
+            Logger.error("下载失败（HTTP \(http.statusCode)）")
+            taskModels[id] = failed
+            persistTasks()
+            return
+        }
         finishDownload(id: id, model: model, location: location)
     }
 

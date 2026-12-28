@@ -3,7 +3,7 @@ import UIKit
 import ZIPFoundation
 
 protocol Installing {
-    func install(ipaPath: String, certificate: CertificateInfo, onInstallOpened: (() -> Void)?) throws
+    func install(ipaPath: String, certificate: CertificateInfo, completion: @escaping (Result<Void, Error>) -> Void) throws
 }
 
 final class Installer: Installing {
@@ -14,7 +14,7 @@ final class Installer: Installing {
         !localOnly && probe()
     }
 
-    func install(ipaPath: String, certificate: CertificateInfo, onInstallOpened: (() -> Void)? = nil) throws {
+    func install(ipaPath: String, certificate: CertificateInfo, completion: @escaping (Result<Void, Error>) -> Void) throws {
         Logger.info("开始本地安装: \(ipaPath)")
 
         // 轻量同步校验（快速失败，错误可直接同步抛给调用方弹窗展示）：
@@ -26,20 +26,19 @@ final class Installer: Installing {
             throw AppError.installFailed("证书缺少 Keychain 标识")
         }
 
-        // 重活全部移入后台队列：LocalInstallServer.start 内部有 readyGroup.wait(5s)
-        // + 逐接口同步探测（各 4s+），IPA 元数据解析涉及整包解压（数百 MB），
+        // 启动本机监听器需要等待系统就绪，IPA 元数据解析可能涉及整包解压。
         // 若留在 UI 主线程同步执行会卡死数秒~数分钟，有被看门狗杀进程的风险。
         // 完成后回主线程执行 UIApplication.shared.open。
         let localOnly = UserDefaults.standard.bool(forKey: Self.localOnlyKey)
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            self?.performInstall(localOnly: localOnly, ipaPath: ipaPath, certificate: certificate, onInstallOpened: onInstallOpened)
+        DispatchQueue.global(qos: .userInitiated).async {
+            self.performInstall(localOnly: localOnly, ipaPath: ipaPath, completion: completion)
         }
     }
 
     /// 后台执行完整安装流程（服务器启动/探测 + IPA 元数据解析 + manifest 生成），
     /// 出错时记录错误日志（若本次安装已成功启动服务器则一并停掉）；成功后再切回
     /// 主线程打开 itms-services 链接。
-    private func performInstall(localOnly: Bool, ipaPath: String, certificate: CertificateInfo, onInstallOpened: (() -> Void)?) {
+    private func performInstall(localOnly: Bool, ipaPath: String, completion: @escaping (Result<Void, Error>) -> Void) {
         // 只有 start() 成功返回，本次安装才"拥有"了本地服务器。start 抛错（等待
         // 上一个安装空闲超时、监听器就绪失败）时，服务器要么仍属于上一个可能正在
         // 向 SpringBoard 传输 IPA 的会话，要么已被 startOnce 的失败路径自行清理——
@@ -51,37 +50,38 @@ final class Installer: Installing {
             // 只能靠这条链路定位——open 是否受理、SpringBoard 是否来拉取、传输
             // 是否完成，任何一环断了报告直接可见
             ExternalDeliveryJournal.record("安装流程开始: \(ipaURL.lastPathComponent)")
-            let independent = localOnly && InstallDNS.enabled
-            ExternalDeliveryJournal.record(independent ? "独立 .local 安装" : localOnly ? "公网域名回环 HTTPS 安装" : "联网优先安装")
-            let identity = localOnly ? try LoopbackTLS.load(local: independent).identity() : nil
-            if localOnly && !independent {
-                try LoopbackDomain.checkResolution()
-            }
             // 解析安装元数据（bundle-identifier / 名称 / 版本）。
             // 优先轻量读取 zip 中央目录里的 Payload/<App>.app/Info.plist 单个条目
             // （ZIPFoundation 不解压实体，几百 MB 的 IPA 也只要毫秒级）；
             // 读取失败（异常结构）才回退完整解析（整包解压，在后台执行不阻塞 UI）。
-            var bundleID = "com.ipamanager.installed"
+            let bundleID: String
             var appName = ipaURL.deletingPathExtension().lastPathComponent
             var version = "1.0"
             if let info = IPAParser().lightweightAppInfo(from: ipaURL), !info.bundleID.isEmpty {
                 bundleID = info.bundleID
                 if !info.version.isEmpty { version = info.version }
                 if !info.name.isEmpty { appName = info.name }
-            } else if let appInfo = try? IPAParser().parseAppInfo(fileURL: ipaURL) {
-                if !appInfo.bundleID.isEmpty { bundleID = appInfo.bundleID }
+            } else if let appInfo = try? IPAParser().parseAppInfo(fileURL: ipaURL), !appInfo.bundleID.isEmpty {
+                bundleID = appInfo.bundleID
                 if !appInfo.version.isEmpty { version = appInfo.version }
                 if !appInfo.name.isEmpty { appName = appInfo.name }
+            } else {
+                throw AppError.installFailed("无法读取安装包的 Bundle ID，请检查文件或重新签名")
             }
 
+            let independent = localOnly && InstallDNS.enabled
+            ExternalDeliveryJournal.record(independent ? "独立 .local 安装" : localOnly ? "公网域名回环 HTTPS 安装" : "联网优先安装")
+            let identity = localOnly ? try LoopbackTLS.load(local: independent).identity() : nil
+            if localOnly && !independent {
+                try LoopbackDomain.checkResolution()
+            }
             let updatingSelf = bundleID == Bundle.main.bundleIdentifier
             let baseURL = try LocalInstallServer.shared.start(ipaLocalURL: ipaURL, tlsIdentity: identity, updatingSelf: updatingSelf, independent: independent)
             serverStarted = true
             if updatingSelf {
                 ExternalDeliveryJournal.record("IPA GaN 自更新，传输完成后将释放后台保活")
             }
-            guard let payloadURL = LoopbackDomain.payloadURL(base: baseURL, filename: ipaURL.lastPathComponent,
-                                                          independent: independent) else {
+            guard let payloadURL = LocalInstallServer.shared.payloadURL(for: baseURL) else {
                 throw AppError.installFailed("无法生成本机 IPA 地址")
             }
             if independent { ExternalDeliveryJournal.record("清单和 IPA 共用 " + LoopbackDomain.localHost + " HTTPS 端口") }
@@ -145,7 +145,7 @@ final class Installer: Installing {
                     Logger.info("本地 manifest: \(finalManifestURL.absoluteString)")
                 } else {
                     Logger.info("打开安装链接: itms-services://?action=download-manifest&url=<公网HTTPS manifest>")
-                    Logger.info("公网 manifest: \(finalManifestURL.absoluteString)")
+                    Logger.info("公网清单服务: \(finalManifestURL.host ?? "")")
                 }
                 UIApplication.shared.open(installURL) { success in
                     if success {
@@ -155,27 +155,24 @@ final class Installer: Installing {
                         ExternalDeliveryJournal.record("安装链接已打开（itms），等待系统安装弹窗", level: .ok)
                         // open 成功后才通知调用方（如"自动回桌面"的调度锚点）：
                         // 主线程回调
-                        onInstallOpened?()
+                        completion(.success(Void()))
                     } else {
                         Logger.error("无法打开 itms-services 链接")
                         ExternalDeliveryJournal.record("安装链接打开失败（itms open 被系统拒绝）", level: .error)
-                        // 后台失败同步抛不回去，补一条用户可见反馈
-                        AppState.shared.showToast("安装失败：无法打开安装链接")
                         self?.stopServer()
+                        completion(.failure(AppError.installFailed("无法打开安装链接")))
                     }
                 }
             }
         } catch {
-            // 后台失败无法在此时同步抛给调用方（调用方在异步完成前已显示"安装请求已发出"），
-            // 记录详细错误并用全局 toast 补一条用户可见反馈，避免"点了安装毫无反应"。
             // 仅当本次安装曾成功启动服务器才兜底 stop（避免 NWListener/音频保活残留）：
             // start 抛错说明服务器从未归本会话所有，停它只会掐死上一个仍在进行的安装。
             if serverStarted {
                 LocalInstallServer.shared.stop()
             }
-            ExternalDeliveryJournal.record("安装准备失败：\(error.localizedDescription)", level: .error)
-            Logger.error("本地安装失败: \(error.localizedDescription)")
-            AppState.shared.showToast("安装失败：\(error.localizedDescription)")
+            ExternalDeliveryJournal.record(error.localizedDescription, level: .error)
+            Logger.error(error.localizedDescription)
+            DispatchQueue.main.async { completion(.failure(error)) }
         }
     }
 
@@ -190,13 +187,17 @@ final class Installer: Installing {
         final class ReachBox: @unchecked Sendable { var value = false }
         let box = ReachBox()
         let semaphore = DispatchSemaphore(value: 0)
-        URLSession.shared.dataTask(with: request) { _, response, error in
+        let task = URLSession.shared.dataTask(with: request) { _, response, error in
             if let http = response as? HTTPURLResponse, error == nil {
                 box.value = (200..<500).contains(http.statusCode)
             }
             semaphore.signal()
-        }.resume()
-        _ = semaphore.wait(timeout: .now() + 3)
+        }
+        task.resume()
+        guard semaphore.wait(timeout: .now() + 3) == .success else {
+            task.cancel()
+            return false
+        }
         return box.value
     }
 

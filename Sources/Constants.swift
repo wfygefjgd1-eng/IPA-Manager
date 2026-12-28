@@ -60,13 +60,10 @@ enum Limits {
     // Diagnostics / file handles
     static let zipHeaderReadLength: Int = 4
     static let downloadProbeLength: Int = 4096
-    static let downloadEOCTailLength: UInt64 = 65_536
 }
 
 /// Timeout / duration constants.
 enum Timeouts {
-    /// LocalInstallServer: sync HEAD probe timeout (LocalInstallServer.probe)
-    static let serverProbe: TimeInterval = 1.0
     /// LocalInstallServer: NWListener ready wait (DispatchGroup.wait)
     static let readyWait: TimeInterval = 5.0
     /// DownloadManager URLSession request timeout

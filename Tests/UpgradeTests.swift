@@ -56,6 +56,11 @@ final class UpgradeTests: XCTestCase {
         XCTAssertEqual(task.status, .completed)
         XCTAssertEqual(task.destinationPath, file.path)
         XCTAssertEqual(mismatch.status, .failed)
+        XCTAssertEqual(task.progress, 1)
+        try Data([1]).write(to: file)
+        task.restoreCompletedPath(in: folder)
+        XCTAssertEqual(task.status, .failed)
+        XCTAssertEqual(task.error, "文件大小与下载记录不符")
     }
 
     @MainActor

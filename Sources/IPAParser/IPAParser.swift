@@ -249,7 +249,7 @@ final class IPAParser {
 
     /// 安装和同名判断只读元数据，不为图标遍历所有文件。
     func lightweightAppInfo(from ipaURL: URL) -> (bundleID: String, version: String, name: String)? {
-        guard let archive = try? Archive(url: ipaURL, accessMode: .read),
+        guard let archive = try? Archive(url: ipaURL, accessMode: .read, pathEncoding: nil),
               let dict = try? mainPlist(in: archive).plist else { return nil }
         return (
             bundleID: dict["CFBundleIdentifier"] as? String ?? "",

@@ -25,8 +25,33 @@ def check_png(data, side, require_rgb=False):
         require(depth == 8 and color == 2, "Source icon must be an opaque 8-bit RGB PNG")
 
 
+def check_executable(archive, path, minimum):
+    """Verify the actual binary. Info.plist also exists on simulator builds."""
+    require(archive.getinfo(path).external_attr >> 16 & 0o111, f"{path} is not executable")
+    image = archive.read(path)
+    require(len(image) >= 32, f"Truncated Mach-O in {path}")
+    magic, cpu, _, kind, count, size, _, _ = struct.unpack_from("<8I", image)
+    require((magic, cpu, kind) == (0xfeedfacf, 0x0100000c, 2), f"{path} is not an arm64 executable")
+    offset, limit = 32, 32 + size
+    require(limit <= len(image) and 0 < count <= size // 8, f"Invalid Mach-O header in {path}")
+    platforms = []
+    for _ in range(count):
+        require(offset + 8 <= limit, f"Missing load command in {path}")
+        command, length = struct.unpack_from("<2I", image, offset)
+        require(length >= 8 and length % 8 == 0 and offset + length <= limit,
+                f"Invalid load command in {path}")
+        if command == 0x32:  # LC_BUILD_VERSION
+            require(length >= 24, f"Invalid build version in {path}")
+            platforms.append(struct.unpack_from("<2I", image, offset + 8))
+        offset += length
+    major, minor = map(int, minimum.split("."))
+    require(offset == limit and platforms == [(2, major << 16 | minor << 8)],
+            f"{path} requires iPhoneOS {minimum} device build")
+
+
 def verify(path):
     project = Path("project.yml").read_text()
+    minimum = re.search(r'iOS: "(\d+\.\d+)"', project)[1]
     version = re.search(r'MARKETING_VERSION: "([^"]+)"', project)[1]
     build = re.search(r'CURRENT_PROJECT_VERSION: "(\d+)"', project)[1]
     if os.getenv("GITHUB_REF_TYPE") == "tag":
@@ -40,11 +65,19 @@ def verify(path):
     with zipfile.ZipFile(path) as archive:
         names = archive.namelist()
         require(archive.testzip() is None, "IPA CRC failed")
-        require(names[0] == "Payload/" and all(n == "Payload/" or n.startswith(app) for n in names),
+        require(names and names[0] == "Payload/" and all(n == "Payload/" or n.startswith(app) for n in names),
                 "Expected exactly one Payload/IPA GaN.app")
         require(len(names) == len(set(names)), "Duplicate entries in IPA")
-        require(not any(n.endswith((".p12", ".mobileprovision", ".xctest", ".ipa")) or
-                        "/SigningFixtures/" in n for n in names), "Unexpected signing or test files in IPA")
+        require(all(not set(n.removesuffix("/").split("/")) & {"", ".", ".."} and "\\" not in n
+                    for n in names), "Invalid path in IPA")
+        require(not any((entry.external_attr >> 16) & 0o170000 == 0o120000
+                        for entry in archive.infolist()), "Unexpected symlink in IPA")
+        require(not any(n.lower().rstrip("/").endswith((".p12", ".pfx", ".key", ".pem", ".mobileprovision",
+                        ".mobileconfig", ".xctest", ".ipa")) or "/signingfixtures/" in n.lower() or
+                        ".xctest/" in n.lower() for n in names), "Unexpected signing or test files in IPA")
+        extensions = {n.split(".appex/")[0] for n in names if ".appex/" in n}
+        require(extensions == {app + "PlugIns/IPA GaN " + s for s in ("Share", "Action")},
+                "Unexpected extension bundle in IPA")
 
         def check_info(folder, name, display_name, identifier):
             info = plistlib.loads(archive.read(folder + "Info.plist"))
@@ -52,10 +85,12 @@ def verify(path):
                 "CFBundleDisplayName": display_name, "CFBundleName": name,
                 "CFBundleIdentifier": identifier, "CFBundleShortVersionString": version,
                 "CFBundleVersion": build, "CFBundleSupportedPlatforms": ["iPhoneOS"],
+                "CFBundleExecutable": name, "MinimumOSVersion": minimum,
+                "CFBundlePackageType": "APPL" if folder == app else "XPC!",
             }.items():
                 require(info.get(key) == expected, f"{folder} unexpected {key} = {info.get(key)}")
-            require(archive.getinfo(folder + info["CFBundleExecutable"]).file_size > 0,
-                    f"{folder} executable missing")
+            require(1 in info["UIDeviceFamily"], f"{folder} does not support iPhone")
+            check_executable(archive, folder + name, minimum)
             return info
 
         info = check_info(app, "IPA GaN", "IPA GaN", bundle)
@@ -84,7 +119,7 @@ def verify(path):
             rule = extension["NSExtensionActivationRule"]
             require(rule.get("NSExtensionActivationSupportsFileWithMaxCount", 0) > 0 and
                     "NSExtensionActivationSupportsFilesWithMaxCount" not in rule, f"{name} invalid activation rule")
-    print(f"::notice::Verified IPA GaN {version} ({build}), iPhoneOS, Share, Action, document types, icon and CRC")
+    print(f"::notice::Verified IPA GaN {version} ({build}), arm64 iPhoneOS {minimum}, Share, Action, document types, icon and CRC")
 
 
 if __name__ == "__main__":

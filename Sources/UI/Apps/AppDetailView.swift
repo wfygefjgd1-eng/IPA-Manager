@@ -135,12 +135,16 @@ struct AppDetailView: View {
         .sheet(isPresented: $showInstallCertificatePicker) {
             InstallCertificatePicker { cert in
                 do {
-                    try appState.installApp(liveApp, certificate: cert)
-                    alertMessage = "安装请求已发出"
+                    try appState.installApp(liveApp, certificate: cert) { result in
+                        if case .failure(let error) = result {
+                            appState.showToast(error.localizedDescription)
+                        }
+                    }
+                    appState.showToast("正在准备安装，请保持前台")
                 } catch {
                     alertMessage = error.localizedDescription
+                    showAlert = true
                 }
-                showAlert = true
             }
         }
         .sheet(isPresented: $showShareSheet) {
@@ -155,7 +159,7 @@ struct AppDetailView: View {
         /// 签名完成弹窗：内容“签名完成，已发起安装”，旁边“确定”和“返回”两个按钮。
         // “返回”：关闭当前详情界面、切回首页 Tab，并挂起 App 直接回到 iOS 桌面（主屏幕）。
         // 若设置“签名完成自动返回桌面”开启（默认开），自动执行“返回”：已发起安装时
-        // 锚定 itms-services open 成功后约 1.5 秒（见 startSigning 里的 onInstallOpened），
+        // 锚定 itms-services open 成功后约 1.5 秒（见 startSigning 里的 安装结果回调），
         // 未发起安装时从弹窗出现起约 1.5 秒；用户在此期间手动点了“确定”或“返回”则取消自动返回。
         .alert("签名完成", isPresented: $showSignedAlert) {
             Button("确定", role: .cancel) {
@@ -502,13 +506,18 @@ struct AppDetailView: View {
                 etaSeconds = 0
                 if installAfter {
                     do {
-                        // “自动回桌面”锚定在 itms-services open 成功之后（onInstallOpened
-                        // 主线程回调）：Installer 在后台要先完成服务器 ready 等待（≤5s）+
+                        // “自动回桌面”锚定在 itms-services open 成功之后（主线程回调）：Installer 在后台要先完成服务器 ready 等待（≤5s）+
                         // 0.8s 探测 + manifest 预检才真正 open，若沿用“发起安装即起 1.5s”
                         // 的固定计时，App 会被先到的回桌面动作挂起，后台态 open 被系统忽略，
                         // 表现为“签名完成自动安装”静默失败（与自动一条龙路径
                         // autoSignAndInstallSucceeded 的修法一致）。
-                        try appState.installSignedPath(signedPath, certificate: certificate) { [self] in
+                        try appState.installSignedPath(signedPath, certificate: certificate) { [self] result in
+                            if case .failure(let error) = result {
+                                signedDidInstall = false
+                                alertMessage = "签名完成，\(error.localizedDescription)"
+                                showAlert = true
+                                return
+                            }
                             // “未开启自动返回开关不回桌面”“用户手动点确定/返回取消”
                             // 的判断都在 scheduleAutoReturnIfNeeded 内保留
                             showSignedAlert = true
@@ -517,7 +526,8 @@ struct AppDetailView: View {
                         // 等系统受理后再显示带“返回”的弹窗，避免准备阶段挂起 DNS-SD。
                         appState.showToast("签名完成，正在准备安装，请保持前台")
                     } catch {
-                        alertMessage = "签名完成，安装失败: \(error.localizedDescription)"
+                        signedDidInstall = false
+                        alertMessage = "签名完成，\(error.localizedDescription)"
                         showAlert = true
                     }
                 } else {

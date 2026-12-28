@@ -152,9 +152,9 @@ final class AppNavigationTests: XCTestCase {
             XCTAssertEqual(original.size, current.size)
         }
         save.tap()
-        XCTAssertEqual(save.value as? String, "已收藏")
-        // 按钮状态可能先于提示动画更新。等文字可见后再截屏，不能只验证勾号。
+        // 先检查限时提示，再核对持久状态。
         checkBookmarkNotice(in: app, message: "已添加到我的书签")
+        XCTAssertEqual(save.value as? String, "已收藏")
         XCTAssertTrue(app.buttons["browser.viewBookmarks"].firstMatch.isHittable)
         capture("Bookmarked")
         close.tap()
@@ -199,7 +199,7 @@ final class AppNavigationTests: XCTestCase {
         let notice = app.staticTexts.matching(NSPredicate(
             format: "identifier == %@ AND label == %@", "browser.notice", message
         )).firstMatch
-        XCTAssertTrue(notice.waitForExistence(timeout: 5), "缺少提示「\(message)」")
+        XCTAssertTrue(notice.exists || notice.waitForExistence(timeout: 5), "缺少提示「\(message)」")
     }
 
     func testManualBookmarkFromPlus() {
@@ -362,7 +362,19 @@ final class AppNavigationTests: XCTestCase {
         let dns = app.switches["settings.independentDNS"].firstMatch
         XCTAssertEqual(dns.value as? String, "0")
         dns.coordinate(withNormalizedOffset: CGVector(dx: 0.91, dy: 0.5)).tap()
-        XCTAssertTrue(app.buttons["settings.checkProfiles"].waitForExistence(timeout: 3))
+        let check = app.buttons["settings.checkProfiles"]
+        XCTAssertTrue(check.waitForExistence(timeout: 5))
+        XCTAssertEqual(app.buttons.matching(identifier: "settings.checkProfiles").count, 1)
+        if !check.isHittable { app.swipeUp() }
+        check.tap()
+        let https = app.staticTexts["settings.httpsStatus"]
+        let resolution = app.staticTexts["settings.dnsStatus"]
+        let verified = expectation(for: NSPredicate(format: "label CONTAINS %@", "已验证 .local"),
+                                   evaluatedWith: resolution)
+        wait(for: [verified], timeout: 25)
+        XCTAssertTrue(https.label.contains("Local Test CA"), https.label)
+        capture("LocalInstall")
+        if !local.isHittable { app.swipeDown() }
         toggle.tap()
         XCTAssertEqual(local.value as? String, "0")
         if !app.buttons["settings.clear"].isHittable { app.swipeUp() }

@@ -67,7 +67,9 @@ struct SettingsView: View {
                         .accessibilityIdentifier("settings.exportTLS")
                         VStack(alignment: .leading, spacing: 8) {
                             Text("HTTPS · " + (profileResult?.0 ?? "待检查"))
+                                .accessibilityIdentifier("settings.httpsStatus")
                             Text("独立 DNS · " + (independentDNS ? profileResult?.1 ?? "待检查" : "未启用"))
+                                .accessibilityIdentifier("settings.dnsStatus")
                             Button(checkingProfiles ? "正在检查…" : "重新检查") {
                                 checkingProfiles = true
                                 profileResult = nil

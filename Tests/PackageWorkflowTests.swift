@@ -92,6 +92,27 @@ final class PackageWorkflowTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: output), iconData)
     }
 
+    func testDamagedZIPRejectedDuringExtraction() throws {
+        let source = folder.appendingPathComponent("fixture.txt")
+        let bytes = Data("IPA GaN CRC test fixture".utf8)
+        try bytes.write(to: source)
+        let url = folder.appendingPathComponent("fixture.zip")
+        try manager.zipItem(at: source, to: url, compressionMethod: .none)
+        var corrupted = try Data(contentsOf: url)
+        let index = try XCTUnwrap(corrupted.range(of: bytes)).lowerBound
+        corrupted[index] ^= 1
+        try corrupted.write(to: url)
+        let zip = ZipManager.shared
+        let one = folder.appendingPathComponent("item.txt")
+        let all = folder.appendingPathComponent("all")
+        XCTAssertThrowsError(try zip.extractEntry(archiveURL: url, entryPath: source.lastPathComponent, to: one))
+        XCTAssertFalse(manager.fileExists(atPath: one.path))
+        XCTAssertThrowsError(try zip.unzip(archiveURL: url, destinationURL: all))
+        XCTAssertFalse(manager.fileExists(atPath: all.path))
+        XCTAssertThrowsError(try zip.unzipWithProgress(archiveURL: url, destinationURL: all) { _ in })
+        XCTAssertFalse(manager.fileExists(atPath: all.path))
+    }
+
     func testZIPContainingIPA() throws {
         let source = try package()
         let wrapper = folder.appendingPathComponent("下载 文件.zip")
@@ -192,5 +213,81 @@ final class PackageWorkflowTests: XCTestCase {
         let items = URLComponents(url: external, resolvingAgainstBaseURL: false)?.queryItems
         XCTAssertEqual(external.scheme, "https")
         XCTAssertEqual(items?.first(where: { $0.name == "fetchurl" })?.value, payload.absoluteString)
+    }
+
+    func testDownloadContentAndRecovery() throws {
+        let ipa = try package()
+        let bytes = try Data(contentsOf: ipa)
+        var task = DownloadTask()
+        task.fileName = ipa.lastPathComponent
+        task.destinationPath = ipa.path
+        task.totalBytes = -1
+        let valid = DownloadManager.validatedDownload(task, at: ipa)
+        XCTAssertEqual(valid.status, .completed)
+        XCTAssertEqual(valid.totalBytes, Int64(bytes.count))
+        XCTAssertEqual(valid.progress, 1)
+        task.totalBytes = Int64(bytes.count + 1)
+        XCTAssertEqual(DownloadManager.validatedDownload(task, at: ipa).status, .failed)
+        task.totalBytes = 0
+        let sample = folder.appendingPathComponent("download.bin")
+        for body in [Data(), Data("<HTML>错误页面".utf8), Data(bytes.dropLast(22))] {
+            try body.write(to: sample)
+            let rejected = DownloadManager.validatedDownload(task, at: sample)
+            XCTAssertEqual(rejected.status, .failed)
+            XCTAssertTrue(rejected.destinationPath.isEmpty)
+        }
+        try Data("普通文档".utf8).write(to: sample)
+        XCTAssertEqual(DownloadManager.validatedDownload(task, at: sample).status, .completed)
+        XCTAssertEqual(DownloadManager.sanitizeFileName("%2FDemo.ipa"), "download")
+        XCTAssertEqual(DownloadManager.sanitizeFileName("中文%20名称.ipa"), "中文 名称.ipa")
+
+        task.totalBytes = Int64(bytes.count)
+        let unique = folder.appendingPathComponent("Demo-1234ABCD.ipa")
+        try manager.copyItem(at: ipa, to: unique)
+        XCTAssertNil(DownloadManager.existingCompletedFile(for: task, in: folder, excluding: []))
+        XCTAssertEqual(DownloadManager.existingCompletedFile(for: task, in: folder,
+                       excluding: [ipa.lastPathComponent])?.path, unique.path)
+        XCTAssertNil(DownloadManager.existingCompletedFile(for: task, in: folder,
+                     excluding: [ipa.lastPathComponent, unique.lastPathComponent]))
+        try Data([1]).write(to: unique)
+        XCTAssertNil(DownloadManager.existingCompletedFile(for: task, in: folder, excluding: [ipa.lastPathComponent]))
+    }
+
+    func testShareDeliveryAcrossContainers() throws {
+        let groups = ["primary", "secondary", "empty"].map {
+            AppGroup.Container(identifier: $0, url: folder.appendingPathComponent($0))
+        }
+        let source = try package()
+        let copies = Array(groups.prefix(2))
+        let saved = try AppGroup.saveIncomingFile(at: source, preferredFileName: "示例.ipa", containers: copies)
+        let task = ImportTask(originalFileName: "示例.ipa", storedFileName: saved.storedFileName, type: "ipa")
+        XCTAssertFalse(ImportTaskStore.create(task, containers: [groups[2]]))
+        XCTAssertTrue(ImportTaskStore.create(task, containers: groups))
+        XCTAssertEqual(ImportTaskStore.scanClaimableTasks(containers: groups).count, 1)
+        let fallback = [groups[1]]
+        let claimed = try IncomingFileScanner.scanAndClaim(containers: fallback)
+        XCTAssertEqual(claimed.count, 1)
+        let copy = try XCTUnwrap(claimed.first)
+        XCTAssertEqual(copy.task.id, task.id)
+        XCTAssertEqual(copy.task.status, .processing)
+        XCTAssertNotEqual(copy.fileURL, saved.url)
+        XCTAssertEqual(try Data(contentsOf: copy.fileURL), try Data(contentsOf: source))
+        XCTAssertEqual(IPAParser().lightweightAppInfo(from: copy.fileURL)?.bundleID, "org.example.demo")
+        XCTAssertEqual(ImportTaskStore.scanClaimableTasks(containers: fallback).first?.task.status, .processing)
+        ImportTaskStore.finish(taskID: task.id, succeeded: false, note: "测试失败回写", containers: groups)
+        XCTAssertTrue(ImportTaskStore.scanClaimableTasks(containers: groups).isEmpty)
+        XCTAssertTrue(manager.fileExists(atPath: copy.fileURL.path))
+
+        let second = try AppGroup.saveIncomingFile(at: source, preferredFileName: "示例.ipa", containers: copies)
+        XCTAssertNotEqual(second.storedFileName, saved.storedFileName)
+        let next = ImportTask(originalFileName: "示例.ipa", storedFileName: second.storedFileName, type: "ipa")
+        XCTAssertTrue(ImportTaskStore.create(next, containers: copies))
+        XCTAssertEqual(IncomingFileScanner.scanAndClaim(containers: groups).map { $0.task.id }, [next.id])
+        ImportTaskStore.finish(taskID: next.id, succeeded: true, note: "", containers: groups)
+        XCTAssertTrue(ImportTaskStore.scanClaimableTasks(containers: groups).isEmpty)
+        for name in ["", ".", "Tasks", "../示例.ipa"] {
+            let invalid = ImportTask(originalFileName: name, storedFileName: name, type: "ipa")
+            XCTAssertFalse(ImportTaskStore.create(invalid, containers: groups))
+        }
     }
 }

@@ -10,15 +10,15 @@ enum IncomingFileScanner {
     /// 认领全部可处理任务：pending / 滞留 processing（上次进程死亡）的任务
     /// 标记为 processing 并随文件 URL 一并返回；调用方逐个交给
     /// handleFileOpenedFromOutside（统一入口），结算钩子回写终态。
-    static func scanAndClaim() -> [(task: ImportTask, fileURL: URL)] {
-        let claimable = ImportTaskStore.scanClaimableTasks()
+    static func scanAndClaim(containers: [AppGroup.Container] = AppGroup.usableContainers()) -> [(task: ImportTask, fileURL: URL)] {
+        let claimable = ImportTaskStore.scanClaimableTasks(containers: containers)
         guard !claimable.isEmpty else { return [] }
         var claimed: [(task: ImportTask, fileURL: URL)] = []
         for (task, fileURL) in claimable {
             var claimedTask = task
             claimedTask.status = .processing
             claimedTask.error = nil
-            ImportTaskStore.update(task: claimedTask)
+            ImportTaskStore.update(task: claimedTask, containers: containers)
             claimed.append((claimedTask, fileURL))
         }
         return claimed

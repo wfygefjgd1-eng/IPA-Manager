@@ -16,8 +16,8 @@ settings:
     SWIFT_VERSION: "5.9"
     DEVELOPMENT_TEAM: ""
     CODE_SIGN_STYLE: Automatic
-    MARKETING_VERSION: "1.0.235"
-    CURRENT_PROJECT_VERSION: "235"
+    MARKETING_VERSION: "1.0.236"
+    CURRENT_PROJECT_VERSION: "236"
     TARGETED_DEVICE_FAMILY: "1"
     ENABLE_BITCODE: NO
     GENERATE_INFOPLIST_FILE: NO
@@ -131,9 +131,8 @@ targets:
               NSExceptionAllowsInsecureHTTPLoads: false
               NSExceptionRequiresForwardSecrecy: false
               NSExceptionMinimumTLSVersion: TLSv1.2
-        # iOS 14+ 本地网络隐私：itms-services 用设备局域网 IP（192.168.x.x）下载
-        # manifest/ipa 时，SpringBoard 需访问本地网络。声明用途并允许明文 HTTP。
-        NSLocalNetworkUsageDescription: 安装 IPA 时需要通过本地网络将签名后的应用传送到系统安装器
+        # 本机安装只监听回环接口，独立模式通过 DNS-SD 注册本机域名。
+        NSLocalNetworkUsageDescription: 用于解析本机安装域名，并将已签名的安装包传给本机系统安装器。
         # itms-services 打开后 App 立即退到后台，本地 HTTP 服务器（NWListener）必须继续
         # 接受 manifest/ipa 下载连接：用 audio 后台模式 + 静音音频保活（iOS 无 "network"
         # 后台模式值，network 会被忽略），退后台后进程不挂起、NWListener 持续接收连接。

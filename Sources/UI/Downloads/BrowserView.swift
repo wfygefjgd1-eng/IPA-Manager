@@ -319,7 +319,8 @@ struct BrowserView: View {
         if result.isSaved { urlString = address }
         UINotificationFeedbackGenerator().notificationOccurred(result.isSaved ? .success : .error)
         UIAccessibility.post(notification: .announcement, argument: result.message)
-        showToastMessage(result.message, duration: 5, reviewBookmark: result.isSaved)
+        // 留足阅读和点击「查看」的时间，尤其是开启大字体时。
+        showToastMessage(result.message, duration: result.isSaved ? 8 : 5, reviewBookmark: result.isSaved)
     }
 }
 
@@ -601,7 +602,7 @@ private struct WebView: UIViewRepresentable {
         // 拦截下载：只以 ipa/zip 扩展名命中（本应用要处理的格式）；releases/download
         // 仅在扩展名为空时兜底，避免把 release 详情页跳转等普通导航误判为下载。
         // .tar/.apk/.tar.gz 等不再在这里拦截——它们走 WebKit 导航/响应层下载，完成态
-        // 由 DownloadManager.classifyDownload 判定（完整下载按 completed 收尾）。
+        // 由 DownloadManager.validatedDownload 判定（完整下载按 completed 收尾）。
         func webView(
             _ webView: WKWebView,
             decidePolicyFor navigationAction: WKNavigationAction,

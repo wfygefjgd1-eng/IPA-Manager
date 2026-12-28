@@ -1,6 +1,7 @@
 import XCTest
 import AVFoundation
 import Security
+import Network
 import ZIPFoundation
 @testable import IPA_GaN
 
@@ -13,6 +14,45 @@ final class SigningWorkflowTests: XCTestCase {
             throw AppError.fileNotFound("Run scripts/make-signing-fixtures.py first: \(name)")
         }
         return file
+    }
+
+    func testProvisioningDiagnostics() {
+        let host = "com.ipamanager.app"
+        let ext = host + ".Share"
+        func verdict(_ id: String, extensionTarget: Bool = false) -> String {
+            Logger.appIDVerdict(profileAppID: id, bundleID: extensionTarget ? ext : host, isExtension: extensionTarget)
+        }
+        XCTAssertEqual(verdict("TEAM." + host), "（与主应用一致）")
+        XCTAssertEqual(verdict("TEAM." + ext, extensionTarget: true), "（与扩展一致）")
+        XCTAssertTrue(verdict("TEAM.*").contains("通配符覆盖"))
+        XCTAssertTrue(verdict("TEAM." + host + ".*", extensionTarget: true).contains("通配符覆盖"))
+        XCTAssertTrue(verdict("TEAM." + host + ".*").contains("不匹配"))
+        XCTAssertTrue(verdict("TEAM.example.app").contains("与主应用"))
+        XCTAssertTrue(verdict("TEAM." + host, extensionTarget: true).contains("与扩展"))
+        XCTAssertTrue(verdict("TEAM.").contains("结构异常"))
+    }
+
+    @MainActor
+    func testFailedInstallClearsProgress() async throws {
+        let state = AppState.shared
+        let package = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".ipa")
+        try Data("invalid archive".utf8).write(to: package)
+        defer { try? FileManager.default.removeItem(at: package) }
+        var cert = CertificateInfo()
+        cert.keychainIdentifier = "qa-invalid-package"
+        var app = AppInfo()
+        app.name = "Test Failure"
+        state.autoSignAndInstallSucceeded(app: app, signedPath: package.path, certificate: cert)
+        XCTAssertEqual(state.autoPipelineStatus?.stage, .installLaunching)
+        for _ in 0..<100 {
+            if state.autoPipelineStatus == nil && state.toastMessage?.contains("Test Failure") == true { break }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        XCTAssertNil(state.autoPipelineStatus)
+        let message = try XCTUnwrap(state.toastMessage)
+        XCTAssertTrue(message.contains("Bundle ID"))
+        XCTAssertEqual(message.components(separatedBy: "安装失败").count, 2)
+        XCTAssertFalse(LocalInstallServer.shared.isInstallSessionActive(within: 600))
     }
 
     func testRestoreSigningChoice() throws {
@@ -224,7 +264,7 @@ final class SigningWorkflowTests: XCTestCase {
         DispatchQueue.global().async {
             defer { retry.fulfill() }
             do {
-                let next = try server.start(ipaLocalURL: package)
+                let next = try LocalInstallServer.shared.start(ipaLocalURL: package)
                 XCTAssertEqual(next.host, "127.0.0.1")
             } catch {
                 XCTFail(error.localizedDescription)
@@ -240,7 +280,56 @@ final class SigningWorkflowTests: XCTestCase {
         try await Task.sleep(nanoseconds: 200_000_000)
         XCTAssertFalse(server.resetWaitingInstall(for: package, at: opened.addingTimeInterval(14)))
         XCTAssertFalse(server.resetWaitingInstall(for: next, at: opened.addingTimeInterval(20)))
-        XCTAssertTrue(server.resetWaitingInstall(for: package, at: opened.addingTimeInterval(20)))
+        let alias = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".ipa")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: package)
+        defer { try? FileManager.default.removeItem(at: alias) }
+        XCTAssertTrue(server.resetWaitingInstall(for: alias, at: opened.addingTimeInterval(20)))
+    }
+
+    func testInstallSessionRoutes() async throws {
+        let package = try fixture("device.ipa")
+        let server = LocalInstallServer.shared
+        let old = try server.start(ipaLocalURL: package, updatingSelf: true)
+        defer { server.stop() }
+        let previous = try XCTUnwrap(server.payloadURL(for: old))
+        server.stop()
+        XCTAssertNil(server.payloadURL(for: old))
+        let base = try server.start(ipaLocalURL: package, updatingSelf: true)
+        let current = try XCTUnwrap(server.payloadURL(for: base))
+        XCTAssertNotEqual(previous.path, current.path)
+        XCTAssertEqual(current.host, "127.0.0.1")
+        XCTAssertEqual(current.pathExtension, "ipa")
+        XCTAssertFalse(current.absoluteString.contains(package.lastPathComponent))
+        for path in [previous.lastPathComponent, package.lastPathComponent, "manifest.plist"] {
+            let (_, response) = try await URLSession.shared.data(from: base.appendingPathComponent(path))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 404, path)
+        }
+        var unsupported = URLRequest(url: current)
+        unsupported.httpMethod = "POST"
+        let (_, refused) = try await URLSession.shared.data(for: unsupported)
+        XCTAssertEqual((refused as? HTTPURLResponse)?.statusCode, 405)
+        // URLSession 会自动丢弃 HEAD 正文，直接在本机连接上核对真实响应边界。
+        let port = try XCTUnwrap(base.port)
+        let socket = NWConnection(host: "127.0.0.1", port: try XCTUnwrap(NWEndpoint.Port(rawValue: UInt16(port))), using: .tcp)
+        defer { socket.cancel() }
+        let done = expectation(description: "HEAD ended at the end of its headers")
+        socket.start(queue: .global(qos: .userInitiated))
+        let head = "HEAD \(current.path) HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\nConnection: close\r\n\r\n"
+        socket.send(content: Data(head.utf8), completion: .contentProcessed { error in
+            XCTAssertNil(error)
+        })
+        socket.receive(minimumIncompleteLength: 4096, maximumLength: 4096) { data, _, complete, _ in
+            defer { done.fulfill() }
+            XCTAssertTrue(complete)
+            let response = String(decoding: data ?? Data(), as: UTF8.self)
+            XCTAssertTrue(response.hasPrefix("HTTP/1.1 200 OK\r\n"))
+            XCTAssertTrue(response.hasSuffix("\r\n\r\n"))
+            XCTAssertTrue(response.contains("Cache-Control: no-store\r\n"))
+        }
+        await fulfillment(of: [done], timeout: 8)
+        XCTAssertTrue(server.isInstallSessionActive(within: 600))
+        let (ipa, _) = try await URLSession.shared.data(from: current)
+        XCTAssertEqual(ipa, try Data(contentsOf: package))
     }
 
     func testTransferRetryReleasesServer() async throws {
@@ -249,7 +338,8 @@ final class SigningWorkflowTests: XCTestCase {
         let base = try server.start(ipaLocalURL: package, localOnly: true, updatingSelf: true)
         defer { server.stop() }
         XCTAssertTrue(server.isInstallSessionActive(within: 600))
-        var probe = URLRequest(url: base.appendingPathComponent("update.ipa"))
+        let payload = try XCTUnwrap(server.payloadURL(for: base))
+        var probe = URLRequest(url: payload)
         probe.httpMethod = "HEAD"
         let (body, response) = try await URLSession.shared.data(for: probe)
         XCTAssertTrue(body.isEmpty)
@@ -259,16 +349,38 @@ final class SigningWorkflowTests: XCTestCase {
         // Let the normal EOF cleanup window elapse. HEAD must leave the listener running.
         try await Task.sleep(nanoseconds: 2_500_000_000)
         XCTAssertTrue(server.isInstallSessionActive(within: 600))
-        let (data, _) = try await URLSession.shared.data(from: base.appendingPathComponent("update.ipa"))
+        let (data, _) = try await URLSession.shared.data(from: payload)
         XCTAssertEqual(data, try Data(contentsOf: package))
         try await Task.sleep(nanoseconds: 500_000_000)
-        let (retry, _) = try await URLSession.shared.data(from: base.appendingPathComponent("retry.ipa"))
+        let (retry, _) = try await URLSession.shared.data(from: payload)
         XCTAssertEqual(retry, data)
         for _ in 0..<60 {
             if !server.isInstallSessionActive(within: 600) { return }
             try await Task.sleep(nanoseconds: 100_000_000)
         }
         XCTFail("完整传输后未释放服务")
+    }
+
+    @MainActor
+    func testHTTPErrorDoesNotTriggerImport() async throws {
+        let package = try fixture("device.ipa")
+        let server = LocalInstallServer.shared
+        let base = try server.start(ipaLocalURL: package, updatingSelf: true)
+        defer { server.stop() }
+        let manager = DownloadManager.shared
+        let previous = manager.onDownloadComplete
+        manager.onDownloadComplete = { _ in XCTFail("HTTP 错误响应触发了自动导入") }
+        defer { manager.onDownloadComplete = previous }
+        var created: DownloadTask?
+        manager.startDownload(urlString: base.appendingPathComponent("missing.zip").absoluteString) { created = $0 }
+        let id = try XCTUnwrap(created?.id)
+        defer { manager.cancelDownload(id: id) }
+        try await waitForDownload(id, in: UserDefaultsStore(), status: .failed)
+        let failed = try XCTUnwrap(manager.taskModels[id])
+        XCTAssertTrue(failed.error?.contains("404") == true)
+        XCTAssertTrue(failed.destinationPath.isEmpty)
+        XCTAssertNil(failed.resumeData)
+        XCTAssertEqual(failed.retryCount, 0)
     }
 
     func testInstallTransfer() async throws {
@@ -281,7 +393,7 @@ final class SigningWorkflowTests: XCTestCase {
         let base = try server.start(ipaLocalURL: package, localOnly: localOnly)
         defer { server.stop() }
         XCTAssertEqual(base.host, "127.0.0.1")
-        let payload = base.appendingPathComponent("含 空格.ipa")
+        let payload = try XCTUnwrap(server.payloadURL(for: base))
         let info = try XCTUnwrap(IPAParser().lightweightAppInfo(from: package))
         let manifest = Installer.shared.generateLocalManifestData(
             bundleID: info.bundleID, name: info.name, version: info.version, payloadURL: payload)
@@ -410,7 +522,7 @@ extension SigningWorkflowTests {
         defer { server.stop() }
         XCTAssertEqual(base.scheme, "https")
         XCTAssertEqual(base.host, "localhost")
-        let payload = base.appendingPathComponent("device.ipa")
+        let payload = try XCTUnwrap(server.payloadURL(for: base))
         let manifest = Installer.shared.generateLocalManifestData(
             bundleID: "com.example.test", name: "Example", version: "1", payloadURL: payload)
         server.cacheManifest(manifest)
@@ -466,11 +578,12 @@ extension SigningWorkflowTests {
         defer { server.stop() }
         let manifest = try XCTUnwrap(LoopbackDomain.manifestURL(base: origin, independent: true))
         let filename = "本机 #1.ipa"
-        let asset = try XCTUnwrap(LoopbackDomain.payloadURL(base: origin, filename: filename, independent: true))
+        let asset = try XCTUnwrap(server.payloadURL(for: origin))
         XCTAssertEqual(asset.host, manifest.host)
         XCTAssertEqual(asset.scheme, manifest.scheme)
         XCTAssertEqual(asset.port, manifest.port)
-        XCTAssertEqual(asset.lastPathComponent, filename)
+        XCTAssertEqual(LoopbackDomain.payloadURL(base: origin, filename: filename, independent: true)?.lastPathComponent, filename)
+        XCTAssertEqual(asset.pathExtension, "ipa")
         XCTAssertEqual(LoopbackDomain.payloadURL(base: origin, filename: filename, independent: false)?.host, "localhost")
         let xml = Installer.shared.generateLocalManifestData(bundleID: "com.example.app", name: "Test", version: "1", payloadURL: asset)
         server.cacheManifest(xml)
