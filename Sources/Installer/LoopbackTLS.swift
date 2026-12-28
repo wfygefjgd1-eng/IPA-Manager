@@ -93,3 +93,33 @@ struct LoopbackTLS: Codable {
         return try PropertyListSerialization.data(fromPropertyList: profile, format: .xml, options: 0)
     }
 }
+
+extension LoopbackTLS {
+    // Use the device's actual trust store. Never add the exported root as a test anchor here.
+    static func trusted(_ identity: SecIdentity, host: String) -> Bool {
+        var leaf: SecCertificate?
+        var trust: SecTrust?
+        guard SecIdentityCopyCertificate(identity, &leaf) == errSecSuccess, let leaf,
+              SecTrustCreateWithCertificates(leaf, SecPolicyCreateSSL(true, host as CFString), &trust) == errSecSuccess,
+              let trust, SecTrustSetNetworkFetchAllowed(trust, false) == errSecSuccess else { return false }
+        return SecTrustEvaluateWithError(trust, nil)
+    }
+
+    static func profileStatus(dns: Bool) -> (String, String) {
+        let identity: SecIdentity
+        do { identity = try load().identity() }
+        catch { return (error.localizedDescription, "缺少有效的本机凭据") }
+        let trustedHosts = [LoopbackDomain.host, "localhost"].allSatisfy { trusted(identity, host: $0) }
+        let https = trustedHosts ? "证书已安装并受信任" : "未确认信任，请检查安装和完全信任开关"
+        guard dns, InstallDNS.enabled else { return (https, "未启用") }
+        guard trustedHosts else { return (https, "请先完成证书信任") }
+        do {
+            try InstallDNS.shared.start(identity)
+            guard InstallDNS.enabled else { InstallDNS.shared.stop(); return (https, "未启用") }
+            let active = try InstallDNS.shared.checkRoute()
+            return (https, active ? "已验证本机解析生效" : "未确认生效，可能由其他 DNS 应答")
+        } catch {
+            return (https, "未确认生效。" + error.localizedDescription)
+        }
+    }
+}

@@ -26,7 +26,30 @@ enum LoopbackDomain {
     }
 
     // Run on the install worker before reserving the listener. Never use a public DNS override.
-    static func checkResolution() throws {
+    private static let slots = DispatchSemaphore(value: 2)
+    private final class Lookup: @unchecked Sendable {
+        let done = DispatchSemaphore(value: 0)
+        var result: Result<String, Error>?
+    }
+
+    static func checkResolution(_ name: String = host) throws {
+        guard slots.wait(timeout: .now()) == .success else {
+            throw AppError.installFailed("系统仍在解析，请稍后重新检查")
+        }
+        let lookup = Lookup()
+        DispatchQueue.global(qos: .utility).async {
+            lookup.result = Result { try resolve(name) }
+            slots.signal()
+            lookup.done.signal()
+        }
+        guard lookup.done.wait(timeout: .now() + 6) == .success, let result = lookup.result else {
+            throw AppError.installFailed("DNS 解析超时，请检查系统 DNS 选择和 HTTPS 证书信任")
+        }
+        let addresses = try result.get()
+        ExternalDeliveryJournal.record("回环 DNS 检查通过 " + addresses)
+    }
+
+    private static func resolve(_ host: String) throws -> String {
         var records: UnsafeMutablePointer<addrinfo>?
         var hints = addrinfo()
         hints.ai_family = AF_UNSPEC
@@ -52,7 +75,7 @@ enum LoopbackDomain {
             let kinds = Set(addresses.map(addressKind)).sorted().joined(separator: "、")
             throw AppError.installFailed("回环 DNS 异常（" + kinds + "），请更换网络或关闭仅本机安装")
         }
-        ExternalDeliveryJournal.record("回环 DNS 检查通过 " + addresses.sorted().joined(separator: ", "))
+        return addresses.sorted().joined(separator: ", ")
     }
 
     static func manifestURL(base: URL) -> URL? {

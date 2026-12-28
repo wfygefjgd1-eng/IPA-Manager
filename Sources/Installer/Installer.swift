@@ -66,9 +66,6 @@ final class Installer: Installing {
             } else if localOnly {
                 try LoopbackDomain.checkResolution()
             }
-            let baseURL = try LocalInstallServer.shared.start(ipaLocalURL: ipaURL, tlsIdentity: identity)
-            serverStarted = true
-
             // 解析安装元数据（bundle-identifier / 名称 / 版本）。
             // 优先轻量读取 zip 中央目录里的 Payload/<App>.app/Info.plist 单个条目
             // （ZIPFoundation 不解压实体，几百 MB 的 IPA 也只要毫秒级）；
@@ -86,7 +83,10 @@ final class Installer: Installing {
                 if !appInfo.name.isEmpty { appName = appInfo.name }
             }
 
-            if bundleID == Bundle.main.bundleIdentifier {
+            let updatingSelf = bundleID == Bundle.main.bundleIdentifier
+            let baseURL = try LocalInstallServer.shared.start(ipaLocalURL: ipaURL, tlsIdentity: identity, updatingSelf: updatingSelf)
+            serverStarted = true
+            if updatingSelf {
                 ExternalDeliveryJournal.record("IPA GaN 自更新，传输完成后将释放后台保活")
             }
             let payloadURL = baseURL.appendingPathComponent(ipaURL.lastPathComponent)

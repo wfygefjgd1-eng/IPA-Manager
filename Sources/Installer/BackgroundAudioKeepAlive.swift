@@ -40,9 +40,18 @@ final class BackgroundAudioKeepAlive: NSObject {
     /// 主线程），AVAudioSession/AVAudioPlayer 的设置统一切回主线程执行；
     /// isActive 幂等判定也在主线程做（旧版在外部线程判定 + 主线程启动，
     /// 两者竞争时会出现"服务器已停但静音音频空转满时限"的错序）。
-    func start() {
+    func start(updatingSelf: Bool = false) {
         DispatchQueue.main.async { [weak self] in
-            self?.startOnMainThread()
+            guard let self else { return }
+            if updatingSelf {
+                self.stopOnMainThread()
+                self.beginEmergencyBackgroundTask()
+                self.scheduleAutoStop()
+                ExternalDeliveryJournal.record(self.emergencyBackgroundTask == .invalid
+                    ? "自更新未获后台时间，请保持前台至传输结束" : "自更新仅使用短时后台任务，未启动音频")
+            } else {
+                self.startOnMainThread()
+            }
         }
     }
 
@@ -147,6 +156,7 @@ final class BackgroundAudioKeepAlive: NSObject {
         guard emergencyBackgroundTask != .invalid else { return }
         UIApplication.shared.endBackgroundTask(emergencyBackgroundTask)
         emergencyBackgroundTask = .invalid
+        ExternalDeliveryJournal.record("已结束安装后台任务")
     }
 
     /// 启动最长时限自动停止（默认 5 分钟）：安装链路异常卡住时兜底停止保活，
@@ -201,9 +211,9 @@ final class BackgroundAudioKeepAlive: NSObject {
 
     private func stopOnMainThread() {
         endEmergencyBackgroundTask()
-        guard isActive else { return }
         autoStopWorkItem?.cancel()
         autoStopWorkItem = nil
+        guard isActive else { return }
         heartbeatTimer?.invalidate()
         heartbeatTimer = nil
         player?.stop()
@@ -212,7 +222,7 @@ final class BackgroundAudioKeepAlive: NSObject {
         do {
             try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         } catch {
-            // 释放失败不影响功能，忽略
+            ExternalDeliveryJournal.record("音频会话释放失败 " + error.localizedDescription)
         }
         Logger.info("后台音频保活已停止")
     }

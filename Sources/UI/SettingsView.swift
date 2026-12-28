@@ -16,6 +16,8 @@ struct SettingsView: View {
     @AppStorage(Installer.localOnlyKey) private var localOnly = false
     @AppStorage("setting_manual_signing_mode") private var manualSigningMode = false
 
+    @State private var profileResult: (String, String)?
+    @State private var checkingProfiles = false
     @State private var preparingTLS = false
     @State private var confirmClear = false
 
@@ -46,6 +48,7 @@ struct SettingsView: View {
                     }
                     .accessibilityIdentifier("settings.localOnly")
                     .onChange(of: localOnly) { enabled in
+                        profileResult = nil
                         if !enabled { independentDNS = false }
                         InstallDNS.refresh()
                     }
@@ -55,7 +58,7 @@ struct SettingsView: View {
                         }
                         .padding(.leading, 20)
                         .accessibilityIdentifier("settings.independentDNS")
-                        .onChange(of: independentDNS) { _ in InstallDNS.refresh() }
+                        .onChange(of: independentDNS) { _ in profileResult = nil; InstallDNS.refresh() }
                         Button(action: exportTLSProfile) {
                             rowLabel(preparingTLS ? "正在准备…" : "导出本机 HTTPS 描述文件",
                                      icon: "lock.shield", tint: .teal)
@@ -69,12 +72,36 @@ struct SettingsView: View {
                             .disabled(preparingTLS)
                             .accessibilityIdentifier("settings.exportDNS")
                         }
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("HTTPS · " + (profileResult?.0 ?? "待检查"))
+                            Text("独立 DNS · " + (independentDNS ? profileResult?.1 ?? "待检查" : "未启用"))
+                            Button(checkingProfiles ? "正在检查…" : "重新检查") {
+                                checkingProfiles = true
+                                profileResult = nil
+                                let dns = independentDNS
+                                DispatchQueue.global(qos: .utility).async {
+                                    let status = LoopbackTLS.profileStatus(dns: dns)
+                                    ExternalDeliveryJournal.record("HTTPS " + status.0 + "，独立 DNS " + status.1)
+                                    DispatchQueue.main.async {
+                                        if localOnly && independentDNS == dns { profileResult = status }
+                                        checkingProfiles = false
+                                    }
+                                }
+                            }
+                            .buttonStyle(.borderless)
+                            .disabled(checkingProfiles || preparingTLS)
+                            .accessibilityIdentifier("settings.checkProfiles")
+                        }
+                        .font(.subheadline)
+                        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+                            profileResult = nil
+                        }
                     }
                 } header: {
                     Text("签名与安装")
                 } footer: {
                     if localOnly && independentDNS {
-                        Text("已信任 229 的 DNS Test CA 可直接沿用。安装独立 DNS 描述文件，在系统设置 → 通用 → VPN 与设备管理 → DNS 选 IPA GaN Local DNS。仅匹配安装域名及子域，飞行模式下能否使用需实测。关闭实验不会移除系统配置，切回 Loon 前请移除独立 DNS 描述文件。")
+                        Text("已信任 229 的 DNS Test CA 可直接沿用。请移除 230 的旧 DNS 描述文件，重新导出并安装独立 DNS 描述文件，在系统设置 → 通用 → VPN 与设备管理 → DNS 选 IPA GaN Local DNS (TLS)。检查会查询随机子域，可能联网。仅匹配安装域名及子域，飞行模式下能否使用需实测。关闭实验不会移除系统配置，切回 Loon 前请移除独立 DNS 描述文件。")
                     }
                     Text(localOnly
                          ? "清单使用 ipa-gan.backloop.dev 回环域名，DNS 查询可能联网。IPA 留在本机。\n① 先移除旧的 IPA GaN HTTPS 或 Localhost 实验描述文件。将新版导出到「文件」并打开，前往系统设置安装描述文件。\n② 在通用 → 关于本机 → 证书信任设置中信任 IPA GaN DNS Test CA。\n根证书信任影响全系统。仅安装本机生成的文件，测试后请在通用 → VPN 与设备管理中移除。证书有效期 30 天。"

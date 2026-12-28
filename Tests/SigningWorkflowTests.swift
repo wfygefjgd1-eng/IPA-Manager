@@ -1,3 +1,4 @@
+import Network
 import XCTest
 import AVFoundation
 import Security
@@ -236,7 +237,7 @@ final class SigningWorkflowTests: XCTestCase {
     func testTransferRetryReleasesServer() async throws {
         let package = try fixture("device.ipa")
         let server = LocalInstallServer.shared
-        let base = try server.start(ipaLocalURL: package, localOnly: true)
+        let base = try server.start(ipaLocalURL: package, localOnly: true, updatingSelf: true)
         defer { server.stop() }
         XCTAssertTrue(server.isInstallSessionActive(within: 600))
         let (data, _) = try await URLSession.shared.data(from: base.appendingPathComponent("update.ipa"))
@@ -415,7 +416,9 @@ extension SigningWorkflowTests {
         let settings = try XCTUnwrap(payload.first?["DNSSettings"] as? [String: Any])
         XCTAssertEqual(settings["SupplementalMatchDomains"] as? [String], [LoopbackDomain.host])
         XCTAssertEqual(settings["ServerAddresses"] as? [String], ["127.0.0.1"])
-        XCTAssertEqual(settings["ServerURL"] as? String, InstallDNS.endpoint)
+        XCTAssertEqual(settings["DNSProtocol"] as? String, "TLS")
+        XCTAssertEqual(settings["ServerName"] as? String, "localhost")
+        XCTAssertNil(settings["ServerURL"])
         var query = Data([0,7,1,0,0,1,0,0,0,0,0,0])
         for label in LoopbackDomain.host.split(separator: ".") {
             query.append(UInt8(label.utf8.count))
@@ -436,20 +439,26 @@ extension SigningWorkflowTests {
         let server = InstallDNS()
         try server.start(credentials.identity())
         defer { server.stop() }
-        let session = URLSession(configuration: .ephemeral, delegate: TestLoopbackTrust(root: root), delegateQueue: nil)
-        defer { session.invalidateAndCancel() }
-        let url = try XCTUnwrap(URL(string: InstallDNS.endpoint))
-        var request = URLRequest(url: url, timeoutInterval: 5)
-        request.httpMethod = "POST"
-        request.setValue("application/dns-message", forHTTPHeaderField: "Content-Type")
-        request.httpBody = query
-        let (post, _) = try await session.data(for: request)
-        XCTAssertEqual(post, answer)
-        let encoded = query.base64EncodedString().replacingOccurrences(of: "=", with: "")
-            .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "+", with: "-")
-        let getURL = try XCTUnwrap(URL(string: InstallDNS.endpoint + "?dns=" + encoded))
-        let (get, _) = try await session.data(from: getURL)
-        XCTAssertEqual(get, answer)
+        XCTAssertFalse(LoopbackTLS.trusted(try credentials.identity(), host: "localhost"))
+        let queue = DispatchQueue(label: "test.dns")
+        let tls = NWProtocolTLS.Options()
+        sec_protocol_options_set_verify_block(tls.securityProtocolOptions, { _, presented, complete in
+            let trust = sec_trust_copy_ref(presented).takeRetainedValue()
+            SecTrustSetAnchorCertificates(trust, [root] as CFArray)
+            complete(SecTrustEvaluateWithError(trust, nil))
+        }, queue)
+        let client = NWConnection(host: "127.0.0.1", port: 853, using: NWParameters(tls: tls, tcp: NWProtocolTCP.Options()))
+        defer { client.cancel() }
+        let received = expectation(description: "two pipelined DNS replies")
+        client.start(queue: queue)
+        let frame = Data([0, UInt8(query.count)]) + query
+        client.send(content: frame + frame, completion: .contentProcessed { error in XCTAssertNil(error) })
+        let response = Data([0, UInt8(answer.count)]) + answer
+        client.receive(minimumIncompleteLength: response.count * 2, maximumLength: response.count * 2) { data, _, _, _ in
+            XCTAssertEqual(data, response + response)
+            received.fulfill()
+        }
+        await fulfillment(of: [received], timeout: 6)
         XCTAssertEqual(server.replyCount, 2)
     }
 }

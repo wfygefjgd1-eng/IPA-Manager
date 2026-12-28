@@ -216,7 +216,7 @@ final class LocalInstallServer {
         }
     }
 
-    func start(ipaLocalURL: URL, localOnly: Bool = false, tlsIdentity: SecIdentity? = nil) throws -> URL {
+    func start(ipaLocalURL: URL, localOnly: Bool = false, tlsIdentity: SecIdentity? = nil, updatingSelf: Bool = false) throws -> URL {
         try waitForPreviousInstallIdle()
         defer { ServerQueue.shared.queue.sync { isStarting = false } }
 
@@ -226,7 +226,7 @@ final class LocalInstallServer {
         var lastDetail = "监听器未能在 \(Int(Timeouts.readyWait)) 秒内进入就绪状态"
         for attempt in 1...3 {
             do {
-                return try startOnce(ipaLocalURL: ipaLocalURL, localOnly: localOnly || tlsIdentity != nil, tlsIdentity: tlsIdentity)
+                return try startOnce(ipaLocalURL: ipaLocalURL, localOnly: localOnly || tlsIdentity != nil, tlsIdentity: tlsIdentity, updatingSelf: updatingSelf)
             } catch {
                 // 非 AppError（NWListener 初始化抛出的原始 NWError 等）同样计入重试
                 // 并统一包装，否则会穿透 3 次重试逻辑、把英文 POSIX 错误直接抛给上层
@@ -241,7 +241,7 @@ final class LocalInstallServer {
 
     /// 单次启动尝试（stop 旧会话 → 随机端口监听 → 等 ready → 探测 → 保活）。
     /// 抛出的 AppError 描述为具体原因（无"启动失败"前缀），由 start 统一包装。
-    private func startOnce(ipaLocalURL: URL, localOnly: Bool, tlsIdentity: SecIdentity?) throws -> URL {
+    private func startOnce(ipaLocalURL: URL, localOnly: Bool, tlsIdentity: SecIdentity?, updatingSelf: Bool) throws -> URL {
         stop()
 
         let port = UInt16.random(in: 49152...65535)
@@ -364,7 +364,7 @@ final class LocalInstallServer {
         Logger.info("本地安装服务器已启动: \(host):\(port) (协议=\(scheme)) | 候选探测: \(probeLogs.joined(separator: ", "))")
         // itms-services 打开后 App 将立即退到后台：启动静音音频保活，
         // 让进程不被挂起，SpringBoard 才能连上本地服务器下载 manifest/ipa 。
-        BackgroundAudioKeepAlive.shared.start()
+        BackgroundAudioKeepAlive.shared.start(updatingSelf: updatingSelf)
 
         if localOnly { return baseURL }
         Task { [weak self] in
