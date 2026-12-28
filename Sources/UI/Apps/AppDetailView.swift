@@ -511,11 +511,11 @@ struct AppDetailView: View {
                         try appState.installSignedPath(signedPath, certificate: certificate) { [self] in
                             // “未开启自动返回开关不回桌面”“用户手动点确定/返回取消”
                             // 的判断都在 scheduleAutoReturnIfNeeded 内保留
+                            showSignedAlert = true
                             scheduleAutoReturnIfNeeded()
                         }
-                        // 弹窗仍立即弹出：installSignedPath 只同步做前置校验，open 及其
-                        // 回调发生在后台（可能数秒后），不阻塞弹窗出现
-                        showSignedAlert = true
+                        // 等系统受理后再显示带“返回”的弹窗，避免准备阶段挂起 DNS-SD。
+                        appState.showToast("签名完成，正在准备安装，请保持前台")
                     } catch {
                         alertMessage = "签名完成，安装失败: \(error.localizedDescription)"
                         showAlert = true

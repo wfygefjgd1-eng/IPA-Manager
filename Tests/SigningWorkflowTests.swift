@@ -429,6 +429,17 @@ extension SigningWorkflowTests {
         XCTAssertEqual(url.absoluteString, "https://ipa-gan-install.local:54321/manifest.plist")
         defer { InstallDNS.stop() }
         try InstallDNS.verify()
+        var checks = 0
+        try InstallDNS.verifyCurrentRecord {
+            checks += 1
+            if checks == 1 {
+                InstallDNS.stop()
+                try InstallDNS.verify()
+                throw AppError.installFailed("过期的解析结果")
+            }
+        }
+        XCTAssertEqual(checks, 2)
+        XCTAssertThrowsError(try InstallDNS.verifyCurrentRecord { throw AppError.installFailed("无效地址") })
         let package = try fixture("device.ipa")
         let server = LocalInstallServer.shared
         let origin = try server.start(ipaLocalURL: package, tlsIdentity: identity, independent: true)
