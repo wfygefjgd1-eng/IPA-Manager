@@ -138,4 +138,68 @@ final class UpgradeTests: XCTestCase {
         XCTAssertNil(list[first.id])
         withExtendedLifetime(observations) {}
     }
+
+    @MainActor
+    func testPipelineProgressIsOverlayLocal() {
+        let state = AppState.shared
+        let savedImport = state.importProgress
+        let savedPipeline = state.autoPipelineStatus
+        let savedTasks = state.signingTasks
+        defer {
+            state.importProgress = savedImport
+            state.autoPipelineStatus = savedPipeline
+            state.signingTasks = savedTasks
+        }
+
+        state.importProgress = nil
+        state.autoPipelineStatus = nil
+
+        var appChanges = 0
+        var overlayChanges = 0
+        var observations = Set<AnyCancellable>()
+        state.objectWillChange.sink { appChanges += 1 }.store(in: &observations)
+        state.pipelineStore.objectWillChange.sink { overlayChanges += 1 }.store(in: &observations)
+
+        for step in 1...50 {
+            state.importProgress = ImportProgress(
+                fileName: "Demo.ipa",
+                currentIndex: 1,
+                totalCount: 1,
+                phase: "解压中…",
+                progress: Double(step) / 50.0
+            )
+        }
+        // isImporting 只在 nil -> 非 nil 翻转一次，其余 49 次字节进度不触发根 AppState 重绘。
+        XCTAssertTrue(state.isImporting)
+        XCTAssertEqual(appChanges, 1)
+        XCTAssertEqual(overlayChanges, 50)
+
+        let signingTask = SigningTask()
+        state.signingTasks.append(signingTask)
+        let idx = state.signingTasks.count - 1
+        for step in 1...20 {
+            state.signingTasks[idx].progress = Double(step) / 20.0
+            state.signingTasks[idx].phase = "正在重新打包…"
+            state.autoPipelineStatus = AppState.AutoPipelineStatus(
+                appName: "Demo",
+                stage: .signing,
+                phase: "正在签名…",
+                detail: "正在重新打包…",
+                progress: Double(step) / 20.0
+            )
+        }
+        XCTAssertEqual(appChanges, 1)
+        XCTAssertEqual(overlayChanges, 70)
+
+        state.importProgress = nil
+        state.autoPipelineStatus = nil
+        XCTAssertFalse(state.isImporting)
+        XCTAssertEqual(appChanges, 2)
+
+        var broken = AppInfo()
+        broken.name = "Broken"
+        broken.bundleID = ""
+        XCTAssertFalse(state.enqueueAutoSignAndInstall(broken, persist: false))
+        withExtendedLifetime(observations) {}
+    }
 }

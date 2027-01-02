@@ -140,7 +140,10 @@ struct HomeView: View {
             // 证书时同样延迟重弹（密码框→密码框的"边 dismiss 边 present"同理会丢）。
             .sheet(isPresented: $showCertPasswordSheet, onDismiss: {
                 guard !pendingCertURLs.isEmpty else { return }
-                pendingCertURLs.removeFirst()
+                let finishedURL = pendingCertURLs.removeFirst()
+                if AppState.isPickerInboxTmpCopy(finishedURL) {
+                    try? FileManager.default.removeItem(at: finishedURL)
+                }
                 if !pendingCertURLs.isEmpty {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
                         if !pendingCertURLs.isEmpty {
@@ -198,7 +201,7 @@ struct HomeView: View {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("home.import")
-        .disabled(appState.importProgress != nil)
+        .disabled(appState.isImporting)
     }
 
     private var shortcuts: some View {
@@ -296,27 +299,26 @@ struct HomeView: View {
         return formatter
     }()
 
-    /// 时间文案缓存（文件路径 → "导入于 …/时间未知"）：导入进度每次推送都会触发
-    /// body 重算，旧实现每行每次都 stat 磁盘 + 格式化日期（行数 × 刷新次数次 IO）。
-    /// 导入产物使用唯一文件名（同名覆盖场景极少），容忍极端情况下文案不刷新。
+    /// 时间文案缓存（文件路径+体积+状态 → "导入于 …"）：避免列表重绘时逐行 stat 磁盘 + 格式化日期。
+    /// "时间未知"不写入缓存，且键包含文件大小，重导入原位替换同名文件时也能更新显示。
     private static let timeTextCache = NSCache<NSString, NSString>()
 
     // 时间信息：已签名应用显示"签名于"（优先取签名产物文件时间），未签名显示"导入于"；文件不存在则显示"时间未知"
     private func timeText(for app: AppInfo) -> String {
         let path = app.isSigned ? (app.signedPath ?? app.path) : app.path
         guard !path.isEmpty else { return "时间未知" }
-        let cacheKey = NSString(string: path)
+        let cacheKey = NSString(string: "\(path)#\(app.size)#\(app.isSigned)")
         if let cached = Self.timeTextCache.object(forKey: cacheKey) {
             return cached as String
         }
-        var result = "时间未知"
         if let attributes = try? FileManager.default.attributesOfItem(atPath: path),
            let date = (attributes[.modificationDate] as? Date) ?? (attributes[.creationDate] as? Date) {
             let prefix = app.isSigned ? "签名于" : "导入于"
-            result = "\(prefix) \(Self.fileDateFormatter.string(from: date))"
+            let result = "\(prefix) \(Self.fileDateFormatter.string(from: date))"
+            Self.timeTextCache.setObject(result as NSString, forKey: cacheKey)
+            return result
         }
-        Self.timeTextCache.setObject(result as NSString, forKey: cacheKey)
-        return result
+        return "时间未知"
     }
 
     /// 证书材料（p12/pfx/mobileprovision）：不是应用包，导入时与应用文件分流
@@ -361,10 +363,9 @@ struct HomeView: View {
             break
         }
         let isZip = (url.pathExtension.lowercased() == "zip")
-        // progressContext 传入序号/总数，导入进度卡片据此显示 "正在导入 i/N"；
-        // autoSign 透传"仅导入，不自动安装"的用户选择（AppState 统一出口按它决定
-        // 是否入队自动签名——只靠本 completion 拦截会被无视）
-        appState.importFile(from: url, progressContext: (index: index, total: total), autoSign: batchAutoSignAllowed) { importResult in
+        // autoSign 统一由下方 completion 在校验 bundleID 非空并参考 batchAutoSignAllowed 后单次触发，
+        // 避免 importFile 内部与视图回调重复入队、或在空 bundleID 弹窗报错后仍错误触发自动签名。
+        appState.importFile(from: url, progressContext: (index: index, total: total), autoSign: false) { importResult in
             // 无论成功/失败/提前 return 都通知串行导入器继续下一个文件
             defer { completion?() }
             switch importResult {
@@ -428,6 +429,11 @@ struct HomeView: View {
     /// 描述文件直接导入（无需密码）：解析 + 归档到 Documents/Profiles + 按 uuid 去重，
     /// 与证书页同口径；成功用 toast 轻提示，失败弹 alert。
     private func importProfileFile(_ url: URL) {
+        defer {
+            if AppState.isPickerInboxTmpCopy(url) {
+                try? FileManager.default.removeItem(at: url)
+            }
+        }
         do {
             let profile = try ProvisioningManager.shared.importProfile(from: url)
             if let index = appState.profiles.firstIndex(where: { $0.uuid == profile.uuid }) {

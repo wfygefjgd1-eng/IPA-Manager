@@ -177,4 +177,50 @@ final class InterfaceTests: XCTestCase {
         store.updateTitle("清空后的回调", for: refreshed)
         XCTAssertTrue(BrowserHistoryStore(defaults: defaults).visits.isEmpty)
     }
+
+    func testBrowserDownloadResponseAndCancellationRules() throws {
+        XCTAssertTrue(BrowserView.shouldInterceptDownloadResponse(
+            mimeType: "application/octet-stream", contentDisposition: nil,
+            canShowMIMEType: false, isForMainFrame: false))
+        XCTAssertTrue(BrowserView.shouldInterceptDownloadResponse(
+            mimeType: "application/zip", contentDisposition: nil,
+            canShowMIMEType: false, isForMainFrame: true))
+        XCTAssertTrue(BrowserView.shouldInterceptDownloadResponse(
+            mimeType: "application/x-custom", contentDisposition: "attachment; filename=\"demo.ipa\"",
+            canShowMIMEType: false, isForMainFrame: false))
+        XCTAssertTrue(BrowserView.shouldInterceptDownloadResponse(
+            mimeType: "application/x-custom", contentDisposition: nil,
+            canShowMIMEType: false, isForMainFrame: true))
+        // 非主框架的未知非附件响应不应误判为下载（防止第三方 iframe 意外关闭浏览器）
+        XCTAssertFalse(BrowserView.shouldInterceptDownloadResponse(
+            mimeType: "application/x-custom", contentDisposition: nil,
+            canShowMIMEType: false, isForMainFrame: false))
+        XCTAssertFalse(BrowserView.shouldInterceptDownloadResponse(
+            mimeType: "application/json", contentDisposition: nil,
+            canShowMIMEType: false, isForMainFrame: true))
+        XCTAssertFalse(BrowserView.shouldInterceptDownloadResponse(
+            mimeType: "text/html", contentDisposition: nil,
+            canShowMIMEType: true, isForMainFrame: true))
+
+        XCTAssertTrue(BrowserView.isExpectedNavigationCancellation(
+            NSError(domain: NSURLErrorDomain, code: NSURLErrorCancelled)))
+        XCTAssertTrue(BrowserView.isExpectedNavigationCancellation(
+            NSError(domain: "WebKitErrorDomain", code: 102)))
+        XCTAssertFalse(BrowserView.isExpectedNavigationCancellation(
+            NSError(domain: NSURLErrorDomain, code: NSURLErrorTimedOut)))
+
+        // 损坏图标负缓存与有效覆盖后的自动恢复
+        let iconURL = FileManager.default.temporaryDirectory.appendingPathComponent("neg-icon-\(UUID().uuidString).png")
+        defer { try? FileManager.default.removeItem(at: iconURL) }
+        XCTAssertNil(AppIconView.loadIcon(at: iconURL.path, targetSize: 48, scale: 2))
+        try Data("not-a-png".utf8).write(to: iconURL)
+        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(10)], ofItemAtPath: iconURL.path)
+        XCTAssertNil(AppIconView.loadIcon(at: iconURL.path, targetSize: 48, scale: 2))
+        XCTAssertNil(AppIconView.loadIcon(at: iconURL.path, targetSize: 48, scale: 2))
+        let validPNG = try XCTUnwrap(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEklEQVR4nGMQMgmrmLWHAUIBAB00BNV1bk+wAAAAAElFTkSuQmCC"))
+        let nextURL = FileManager.default.temporaryDirectory.appendingPathComponent("valid-icon-\(UUID().uuidString).png")
+        defer { try? FileManager.default.removeItem(at: nextURL) }
+        try validPNG.write(to: nextURL)
+        XCTAssertNotNil(AppIconView.loadIcon(at: nextURL.path, targetSize: 48, scale: 2))
+    }
 }

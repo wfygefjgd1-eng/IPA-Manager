@@ -1,9 +1,20 @@
 import SwiftUI
 import WebKit
 
-/// 点击书签时读取 WebKit 正在显示的地址，避免依赖上一次 didFinish 的快照。
+/// 点击书签或菜单动作时直接操作当前 WebKit 实例，避免全局无作用域通知跨实例串扰。
 private final class BrowserPage {
     weak var webView: WKWebView?
+    var onNavigate: ((URL) -> Void)?
+
+    func navigate(_ url: URL) { onNavigate?(url) }
+    func goBack() { webView?.goBack() }
+    func goForward() { webView?.goForward() }
+    func reload() { webView?.reload() }
+    func stopLoading() { webView?.stopLoading() }
+    func openInSystemBrowser() {
+        guard let url = webView?.url else { return }
+        UIApplication.shared.open(url)
+    }
 }
 
 struct BrowserView: View {
@@ -183,7 +194,11 @@ struct BrowserView: View {
                 .accessibilityIdentifier("browser.clear")
             } else {
                 Button {
-                    NotificationCenter.default.post(name: isLoading ? .browserStopLoading : .browserReload, object: nil)
+                    if isLoading {
+                        page.stopLoading()
+                    } else {
+                        page.reload()
+                    }
                 } label: {
                     Image(systemName: isLoading ? "stop.fill" : "arrow.clockwise")
                         .font(.body.weight(.medium))
@@ -207,13 +222,13 @@ struct BrowserView: View {
     private var pageMenu: some View {
         Menu {
             Button {
-                NotificationCenter.default.post(name: .browserGoBack, object: nil)
+                page.goBack()
             } label: {
                 Label("后退", systemImage: "chevron.backward")
             }
             .disabled(!canGoBack)
             Button {
-                NotificationCenter.default.post(name: .browserGoForward, object: nil)
+                page.goForward()
             } label: {
                 Label("前进", systemImage: "chevron.forward")
             }
@@ -223,7 +238,7 @@ struct BrowserView: View {
                 Label("查看书签", systemImage: "book")
             }
             Button {
-                NotificationCenter.default.post(name: .browserOpenBrowser, object: nil)
+                page.openInSystemBrowser()
             } label: {
                 Label("用系统浏览器打开", systemImage: "safari")
             }
@@ -290,9 +305,6 @@ struct BrowserView: View {
     }
 
     /// 地址栏提交：规范化 URL 并导航（补全缺省 https:// 前缀；只接受 http/https）。
-    /// 导航走 .browserNavigate 通知（与后退/前进/刷新同一通道）——地址栏文本变化
-    /// 本身绝不触发 WebView 导航（逐键导航是历史缺陷：每敲一个字符发一次真实
-    /// 网络请求，还会把中间态 URL 加载成 404 并覆盖正在输入的文本）。
     private func navigate(to raw: String) {
         var candidate = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !candidate.isEmpty else { return }
@@ -310,7 +322,7 @@ struct BrowserView: View {
             return
         }
         urlString = url.absoluteString
-        NotificationCenter.default.post(name: .browserNavigate, object: url)
+        page.navigate(url)
     }
 
     private func addCurrentPageToBookmarks() {
@@ -322,24 +334,37 @@ struct BrowserView: View {
         // 留足阅读和点击「查看」的时间，尤其是开启大字体时。
         showToastMessage(result.message, duration: result.isSaved ? 8 : 5, reviewBookmark: result.isSaved)
     }
-}
 
-extension Notification.Name {
-    static let browserNavigate = Notification.Name("browserNavigate")
-}
+    /// 响应层下载拦截判定：已知归档/二进制 MIME 或显式 Content-Disposition: attachment 始终拦截；
+    /// 其它不可内联展示的未知类型仅在主框架（isForMainFrame）导航时拦截，防止第三方子框架误关浏览器。
+    static func shouldInterceptDownloadResponse(
+        mimeType: String?,
+        contentDisposition: String?,
+        canShowMIMEType: Bool,
+        isForMainFrame: Bool
+    ) -> Bool {
+        let mime = mimeType?.lowercased() ?? ""
+        let isTextLike = mime.hasPrefix("text/") || mime.contains("json") || mime.contains("xml")
+        if isTextLike { return false }
+        let mimeIsDownload = mime.contains("zip")
+            || mime.contains("octet-stream")
+            || mime.contains("application/x-tar")
+            || mime.contains("application/x-gzip")
+        let isAttachment = contentDisposition?.lowercased().contains("attachment") == true
+        return mimeIsDownload || isAttachment || (isForMainFrame && !canShowMIMEType)
+    }
 
-extension Notification.Name {
-    static let browserGoBack = Notification.Name("browserGoBack")
-    static let browserGoForward = Notification.Name("browserGoForward")
-    static let browserOpenBrowser = Notification.Name("browserOpenBrowser")
-    static let browserReload = Notification.Name("browserReload")
-    static let browserStopLoading = Notification.Name("browserStopLoading")
+    /// 导航取消（用户点击停止或下载链接被拦截转交 DownloadManager）属于预期结束，不弹失败提示。
+    static func isExpectedNavigationCancellation(_ error: Error) -> Bool {
+        let nsError = error as NSError
+        return nsError.code == NSURLErrorCancelled
+            || (nsError.domain == "WebKitErrorDomain" && nsError.code == 102)
+    }
 }
 
 private struct WebView: UIViewRepresentable {
-    /// 初始 URL（仅 makeUIView 时加载一次）。导航统一走 .browserNavigate 通知，
-    /// 不再持有 urlString 绑定——绑定会让地址栏每次键入都触发 updateUIView
-    /// 里的真实导航（历史缺陷）。
+    /// 初始 URL（仅 makeUIView 时加载一次）。显式导航统一经 BrowserPage 分发，
+    /// 不再持有 urlString 绑定，避免地址栏每次键入都触发 updateUIView 加载。
     let initialURL: URL?
     let page: BrowserPage
     @Binding var isLoading: Bool
@@ -358,6 +383,9 @@ private struct WebView: UIViewRepresentable {
 
         let webView = WKWebView(frame: .zero, configuration: configuration)
         page.webView = webView
+        page.onNavigate = { [weak coordinator = context.coordinator] url in
+            coordinator?.navigateTo(url)
+        }
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
         webView.allowsBackForwardNavigationGestures = true
@@ -385,8 +413,14 @@ private struct WebView: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: WKWebView, context: Context) {
-        // 导航不在这里触发：地址栏编辑文本与导航请求已分离（.browserNavigate
-        // 通知），body 重算时不再对比 URL 发起 load
+        context.coordinator.parent = self
+    }
+
+    static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
+        coordinator.detach()
+        uiView.stopLoading()
+        uiView.navigationDelegate = nil
+        uiView.uiDelegate = nil
     }
 
     func makeCoordinator() -> Coordinator {
@@ -399,25 +433,16 @@ private struct WebView: UIViewRepresentable {
         var currentURL: URL?
         private var historyTitleObservation: NSKeyValueObservation?
         private var addressObservation: NSKeyValueObservation?
-
-        /// block 版 NotificationCenter 观察者 token，deinit 时统一移除，避免悬垂指针
-        private var notificationTokens: [NSObjectProtocol] = []
+        private var backObservation: NSKeyValueObservation?
+        private var forwardObservation: NSKeyValueObservation?
 
         init(parent: WebView) {
             self.parent = parent
         }
 
-        deinit {
-            for token in notificationTokens {
-                NotificationCenter.default.removeObserver(token)
-            }
-            notificationTokens.removeAll()
-        }
-
-        /// 绑定 webView 并注册通知（幂等，重复调用不会重复注册）
         func attach(webView: WKWebView) {
             self.webView = webView
-            // 单页网站用 pushState 或锚点更改地址时不一定触发 didFinish。
+            // 单页网站（如 GitHub Turbo pushState）更改地址或历史栈时不一定触发 didFinish。
             addressObservation = webView.observe(\.url) { [weak self] _, _ in
                 DispatchQueue.main.async { [weak self] in
                     guard let self, let webView = self.webView, !webView.isLoading,
@@ -425,94 +450,39 @@ private struct WebView: UIViewRepresentable {
                     self.parent.onURLChanged(url.absoluteString)
                 }
             }
-            subscribeActions()
+            backObservation = webView.observe(\.canGoBack, options: [.new]) { [weak self] view, _ in
+                let value = view.canGoBack
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.parent.canGoBack != value else { return }
+                    self.parent.canGoBack = value
+                }
+            }
+            forwardObservation = webView.observe(\.canGoForward, options: [.new]) { [weak self] view, _ in
+                let value = view.canGoForward
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.parent.canGoForward != value else { return }
+                    self.parent.canGoForward = value
+                }
+            }
         }
 
-        private func subscribeActions() {
-            guard notificationTokens.isEmpty else { return }
-            notificationTokens.append(
-                NotificationCenter.default.addObserver(
-                    forName: .browserGoBack,
-                    object: nil,
-                    queue: .main
-                ) { [weak self] _ in
-                    self?.goBack()
-                }
-            )
-            notificationTokens.append(
-                NotificationCenter.default.addObserver(
-                    forName: .browserGoForward,
-                    object: nil,
-                    queue: .main
-                ) { [weak self] _ in
-                    self?.goForward()
-                }
-            )
-            notificationTokens.append(
-                NotificationCenter.default.addObserver(
-                    forName: .browserReload,
-                    object: nil,
-                    queue: .main
-                ) { [weak self] _ in
-                    self?.reload()
-                }
-            )
-            notificationTokens.append(
-                NotificationCenter.default.addObserver(
-                    forName: .browserStopLoading,
-                    object: nil,
-                    queue: .main
-                ) { [weak self] _ in
-                    self?.stopLoading()
-                }
-            )
-            notificationTokens.append(
-                NotificationCenter.default.addObserver(
-                    forName: .browserOpenBrowser,
-                    object: nil,
-                    queue: .main
-                ) { [weak self] _ in
-                    self?.openInBrowser()
-                }
-            )
-            notificationTokens.append(
-                NotificationCenter.default.addObserver(
-                    forName: .browserNavigate,
-                    object: nil,
-                    queue: .main
-                ) { [weak self] notification in
-                    // 地址栏提交/书签选择的显式导航入口
-                    guard let url = notification.object as? URL else { return }
-                    self?.navigateTo(url)
-                }
-            )
+        func detach() {
+            historyTitleObservation?.invalidate()
+            historyTitleObservation = nil
+            addressObservation?.invalidate()
+            addressObservation = nil
+            backObservation?.invalidate()
+            backObservation = nil
+            forwardObservation?.invalidate()
+            forwardObservation = nil
+            parent.page.onNavigate = nil
+            parent.page.webView = nil
+            webView = nil
         }
 
-        /// 显式导航：更新 currentURL 并加载（仅由 .browserNavigate 通知触发）
         func navigateTo(_ url: URL) {
             currentURL = url
             webView?.load(URLRequest(url: url))
-        }
-
-        func goBack() {
-            webView?.goBack()
-        }
-
-        func goForward() {
-            webView?.goForward()
-        }
-
-        func reload() {
-            webView?.reload()
-        }
-
-        func stopLoading() {
-            webView?.stopLoading()
-        }
-
-        func openInBrowser() {
-            guard let url = webView?.url else { return }
-            UIApplication.shared.open(url)
         }
 
         func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
@@ -567,6 +537,11 @@ private struct WebView: UIViewRepresentable {
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
             DispatchQueue.main.async {
                 self.parent.isLoading = false
+                self.parent.canGoBack = webView.canGoBack
+                self.parent.canGoForward = webView.canGoForward
+            }
+            guard !BrowserView.isExpectedNavigationCancellation(error) else { return }
+            DispatchQueue.main.async {
                 self.parent.onLoadFailed("页面加载失败：\(error.localizedDescription)")
             }
             Logger.error("网页加载失败: \(error)")
@@ -584,13 +559,7 @@ private struct WebView: UIViewRepresentable {
                 self.parent.canGoBack = webView.canGoBack
                 self.parent.canGoForward = webView.canGoForward
             }
-            // 下载被 cancel（NSURLErrorCancelled）属于预期路径，不必记为错误。
-            // WebKitErrorDomain Code=102（帧框加载已中断）也是下载导航被拦截后
-            // WKWebView 的预期报错（下载任务已创建成功），同样不弹用户提示。
-            let nsError = error as NSError
-            let isExpected = nsError.code == NSURLErrorCancelled
-                || (nsError.domain == "WebKitErrorDomain" && nsError.code == 102)
-            if !isExpected {
+            if !BrowserView.isExpectedNavigationCancellation(error) {
                 // 用户可见提示：证书错误/断网等失败场景给明确反馈
                 DispatchQueue.main.async {
                     self.parent.onLoadFailed("加载失败：\(error.localizedDescription)")
@@ -635,17 +604,14 @@ private struct WebView: UIViewRepresentable {
             decidePolicyFor navigationResponse: WKNavigationResponse,
             decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void
         ) {
-            let mime = navigationResponse.response.mimeType?.lowercased() ?? ""
-            // 只把已知归档/二进制类型当下载；canShowMIMEType == false 覆盖大量
-            // 可正常渲染的类型（典型：application/json 的 API 响应），旧实现一律
-            // 拦成下载，浏览器里点开一个 JSON 接口就会莫名多出一条"已完成"任务
-            let mimeIsDownload = mime.contains("zip")
-                || mime.contains("octet-stream")
-                || mime.contains("application/x-tar")
-                || mime.contains("application/x-gzip")
-            let isTextLike = mime.hasPrefix("text/") || mime.contains("json") || mime.contains("xml")
-
-            if !isTextLike && (!navigationResponse.canShowMIMEType || mimeIsDownload) {
+            let disposition = (navigationResponse.response as? HTTPURLResponse)?
+                .value(forHTTPHeaderField: "Content-Disposition")
+            if BrowserView.shouldInterceptDownloadResponse(
+                mimeType: navigationResponse.response.mimeType,
+                contentDisposition: disposition,
+                canShowMIMEType: navigationResponse.canShowMIMEType,
+                isForMainFrame: navigationResponse.isForMainFrame
+            ) {
                 if let url = navigationResponse.response.url {
                     parent.onDownloadDetected(url)
                 }

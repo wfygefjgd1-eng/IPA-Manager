@@ -19,6 +19,12 @@ struct ImportProgress: Equatable {
     let progress: Double
 }
 
+final class PipelineOverlayStore: ObservableObject {
+    @Published var importProgress: ImportProgress?
+    @Published var autoPipelineStatus: AppState.AutoPipelineStatus?
+    @Published fileprivate(set) var pipelineStartedAt: Date?
+}
+
 final class AppState: ObservableObject {
     static let shared = AppState()
 
@@ -26,7 +32,8 @@ final class AppState: ObservableObject {
     @Published var importedApps: [AppInfo] = []
     @Published var certificates: [CertificateInfo] = []
     @Published var profiles: [ProvisioningInfo] = []
-    @Published var signingTasks: [SigningTask] = []
+    /// 签名历史仅用于持久化与测试，无视图直接订阅；移出 @Published 避免每次进度平滑滴答重刷全树。
+    var signingTasks: [SigningTask] = []
 
     @Published var selectedCertificate: CertificateInfo? {
         didSet { UserDefaults.standard.set(selectedCertificate?.id.uuidString, forKey: "signing.defaultCertificateID") }
@@ -44,8 +51,23 @@ final class AppState: ObservableObject {
         selectedTab = Self.settingsTab
     }
 
-    /// 首页导入进度（nil = 无导入进行中）；多文件导入时随文件逐个推进
-    @Published var importProgress: ImportProgress?
+    /// 独立进度存储：仅由中央胶囊浮层订阅，避免高频字节/签名进度广播导致四个标签页整树重算。
+    let pipelineStore = PipelineOverlayStore()
+
+    /// 是否有导入任务进行中（仅在开始/结束时翻转两次，供首页导入按钮禁用态订阅）。
+    @Published private(set) var isImporting = false
+
+    /// 首页导入进度（nil = 无导入进行中）；转发至 pipelineStore 以隔离高频重绘并保持现有调用兼容。
+    var importProgress: ImportProgress? {
+        get { pipelineStore.importProgress }
+        set {
+            pipelineStore.importProgress = newValue
+            let active = (newValue != nil)
+            if isImporting != active {
+                isImporting = active
+            }
+        }
+    }
 
     private let fileManager = AppFileManager.shared
     private let store = UserDefaultsStore()
@@ -885,14 +907,20 @@ final class AppState: ObservableObject {
         let progress: Double?
     }
 
-    @Published var autoPipelineStatus: AutoPipelineStatus?
+    var autoPipelineStatus: AutoPipelineStatus? {
+        get { pipelineStore.autoPipelineStatus }
+        set { pipelineStore.autoPipelineStatus = newValue }
+    }
     // 后台准备安装和延时收卡可能跨到下一次签名，只允许当前任务改写进度。
     private var currentAutoInstallID: UUID?
 
     /// 一条龙计时起点（从导入开始计时，0.1 秒精度展示在弹窗上，随弹窗一起消失）。
     /// 生命周期覆盖导入→签名→安装全程：导入进度首次出现时登记；签名/安装接管时
     /// 保持导入时刻不重置；批量导入/签名衔接期间维持连续计时，整条弹窗消失后才清除。
-    @Published private(set) var pipelineStartedAt: Date?
+    private(set) var pipelineStartedAt: Date? {
+        get { pipelineStore.pipelineStartedAt }
+        set { pipelineStore.pipelineStartedAt = newValue }
+    }
 
     /// 计时起点只在首次进度出现时登记一次（幂等，任意线程可调）。
     private func ensurePipelineTimerStart() {
@@ -966,8 +994,8 @@ final class AppState: ObservableObject {
     func enqueueAutoSignAndInstall(_ app: AppInfo, persist: Bool = true) -> Bool {
         // 开关默认开启（手动签名模式开启时自动一条龙整体暂停）
         guard autoSignAndInstallEnabled() else { return false }
-        // 拒绝对已签名应用重复自动签名（用户重签走手动流程）
-        guard !app.isSigned else { return false }
+        // 拒绝对已签名应用或缺少 Bundle ID 的损坏包触发自动签名
+        guard !app.isSigned, !app.bundleID.isEmpty else { return false }
         // 签名前校正默认组合：默认证书/描述文件过期、被删除或 Team 不匹配时，
         // 自动切到最新的有效项。续期导入新证书后不必先删除旧证书。
         _ = ensureValidSigningDefaults(notify: true)
@@ -2049,7 +2077,13 @@ final class AppState: ObservableObject {
     private var installedAppCacheDirty = false
 
     func refreshInstalledApps(completion: (() -> Void)? = nil) {
-        isRefreshingInstalledApps = true
+        if Thread.isMainThread {
+            if !isRefreshingInstalledApps { isRefreshingInstalledApps = true }
+        } else {
+            DispatchQueue.main.async {
+                if !self.isRefreshingInstalledApps { self.isRefreshingInstalledApps = true }
+            }
+        }
         installedAppsRefreshQueue.async {
             // 列表按签名产物的修改时间倒序：最新签名的排最前；contents(of:) 已预取
             // contentModificationDateKey，此处读 resourceValues 不产生额外磁盘 IO
@@ -2073,8 +2107,12 @@ final class AppState: ObservableObject {
                 self.installedAppCacheDirty = false
             }
             DispatchQueue.main.async {
-                self.installedApps = apps
-                self.isRefreshingInstalledApps = false
+                if self.installedApps != apps {
+                    self.installedApps = apps
+                }
+                if self.isRefreshingInstalledApps {
+                    self.isRefreshingInstalledApps = false
+                }
                 completion?()
             }
         }
@@ -2084,6 +2122,7 @@ final class AppState: ObservableObject {
     private func makeInstalledAppInfo(from url: URL, modifiedAt: Date, size: Int64) -> AppInfo {
         let path = url.path
         loadInstalledAppCacheFromStoreIfNeeded()
+        let existingID = installedAppParseCache[path]?.info.id
         if let cached = installedAppParseCache[path], cached.mtime == modifiedAt, cached.size == size {
             // 图标可能因容器迁移失效（relocateImportedAppIconPaths 只重定位
             // importedApps 记录，不覆盖缓存条目）：命中时校验图标存在性，
@@ -2151,6 +2190,9 @@ final class AppState: ObservableObject {
             fallback.size = size
             fallback.isSigned = true
             result = fallback
+        }
+        if let existingID {
+            result.id = existingID
         }
 
         // 图标已持久化到 Extracted/Icons/ 稳定位置，本次解析产生的目录立即清理：
@@ -2470,6 +2512,7 @@ final class AppState: ObservableObject {
         // signedPath 关联，否则：记录永久残留（isSigned=true 不再显示于首页，无任何
         // UI 入口可清），且源 IPA 与解析/图标目录数 GB 级泄漏。
         var relatedImports: [AppInfo] = []
+        let installedCountBefore = installedApps.count
         for app in apps {
             let matched = importedApps.filter {
                 $0.id == app.id || $0.path == app.path || $0.signedPath == app.path
@@ -2481,11 +2524,20 @@ final class AppState: ObservableObject {
         let relatedSourcePaths = relatedImports.map { $0.path }
             + relatedImports.compactMap { $0.signedPath }
         let relatedSignedPaths = apps.map { $0.path }
+        let signedFolderPath = fileManager.directoryURL(.signed).resolvingSymlinksInPath().path
+        let touchedSignedArtifacts = installedApps.count != installedCountBefore
+            || apps.contains { $0.isSigned || $0.signedPath != nil }
+            || relatedImports.contains { $0.isSigned || $0.signedPath != nil }
+            || (relatedSignedPaths + relatedSourcePaths).contains {
+                URL(fileURLWithPath: $0).deletingLastPathComponent().resolvingSymlinksInPath().path == signedFolderPath
+            }
         signingTasks.removeAll { task in
             relatedSignedPaths.contains(task.outputPath ?? "")
                 || relatedSourcePaths.contains(task.sourceFile)
                 || relatedSignedPaths.contains(task.sourceFile)
         }
+        // 内存态变更后立即落盘：避免后台删大文件期间进程被划掉导致已删记录重启复活。
+        saveState()
         // 2) 并行 IO。三类清理目标职责区分：
         //    a) IPA 文件：签名产物 + 关联源 IPA 全部删除（去重避免并发重删）；
         //    b) Extracted/ 解析目录：一律以【源 IPA】的 baseName 命名（<base>-<uuid>），
@@ -2512,7 +2564,7 @@ final class AppState: ObservableObject {
             let base = baseName(of: path)
             if seenBase.insert(base).inserted { signedBases.append(base) }
         }
-        DispatchQueue.global(qos: .userInitiated).async { [extractedRoot, ipaPaths, sourceBases, signedBases] in
+        DispatchQueue.global(qos: .userInitiated).async { [extractedRoot, ipaPaths, sourceBases, signedBases, touchedSignedArtifacts] in
             // IPA 文件删除（签名产物 + 源 IPA，已去重）：N 个应用串行删在 SSD 上
             // 仍需数秒，并发后 UI 完全无感
             DispatchQueue.concurrentPerform(iterations: ipaPaths.count) { idx in
@@ -2529,9 +2581,10 @@ final class AppState: ObservableObject {
             for base in signedBases {
                 try? AppFileManager.shared.deleteItem(at: iconsRoot.appendingPathComponent(base, isDirectory: true))
             }
-            DispatchQueue.main.async {
-                self.saveState()
-                self.refreshInstalledApps()
+            if touchedSignedArtifacts {
+                DispatchQueue.main.async {
+                    self.refreshInstalledApps()
+                }
             }
         }
     }

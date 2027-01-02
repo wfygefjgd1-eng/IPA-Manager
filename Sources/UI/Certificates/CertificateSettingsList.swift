@@ -595,23 +595,21 @@ struct CertificateSettingsList<Preferences: View>: View {
             Logger.warning("证书导入进行中，忽略新导入: \(url.lastPathComponent)")
             return
         }
-        let accessed = url.startAccessingSecurityScopedResource()
-        defer {
-            if accessed {
-                url.stopAccessingSecurityScopedResource()
-            }
-        }
         let ext = url.pathExtension.lowercased()
         switch ext {
         case "zip":
             importBundle(url)
         case "p12", "pfx":
             // 只记录待导入 URL；密码框在 picker sheet 的 onDismiss 里弹出（避免
-            // "边 dismiss 边 present" 竞态），见 body 中 showImporter 的 onDismiss
+            // "边 dismiss 边 present" 竞态），见 body 中 showImporter 的 onDismiss。
+            // 安全作用域在真正读取文件的 CertificateManager.importCertificate 内持有。
             pendingImportURL = url
         case "mobileprovision":
             importProfile(url)
         default:
+            if AppState.isPickerInboxTmpCopy(url) {
+                try? FileManager.default.removeItem(at: url)
+            }
             alertMessage = "不支持的文件类型: \(ext)"
             showAlert = true
         }
@@ -620,6 +618,7 @@ struct CertificateSettingsList<Preferences: View>: View {
     private func cleanupPendingCertImport() {
         let managed = managedPendingP12
         let extractDir = pendingExtractDir
+        let pending = pendingImportURL
         managedPendingP12 = nil
         pendingExtractDir = nil
         pendingImportURL = nil
@@ -629,13 +628,26 @@ struct CertificateSettingsList<Preferences: View>: View {
         if let extractDir = extractDir {
             CertificateBundleImporter.shared.cleanup(extractDir: extractDir)
         }
+        // 文件选择器 Copy 模式在 tmp/<bundleID>-Inbox/ 留下的明文 P12/PFX 副本一并清理
+        if let pending, AppState.isPickerInboxTmpCopy(pending) {
+            try? FileManager.default.removeItem(at: pending)
+        }
     }
 
     // 一键导入 zip（自动识别 p12 + mobileprovision）
     private func importBundle(_ url: URL) {
         isImporting = true
         var extractDir: URL? = nil
+        let accessed = url.startAccessingSecurityScopedResource()
         DispatchQueue.global(qos: .userInitiated).async {
+            defer {
+                if accessed {
+                    url.stopAccessingSecurityScopedResource()
+                }
+                if AppState.isPickerInboxTmpCopy(url) {
+                    try? FileManager.default.removeItem(at: url)
+                }
+            }
             do {
                 let content = try CertificateBundleImporter.shared.extract(from: url)
                 // 记录解压目录：importer 直接携带精确根目录。旧实现用 p12URL 的
@@ -716,6 +728,9 @@ struct CertificateSettingsList<Preferences: View>: View {
         defer {
             if accessed {
                 url.stopAccessingSecurityScopedResource()
+            }
+            if AppState.isPickerInboxTmpCopy(url) {
+                try? FileManager.default.removeItem(at: url)
             }
         }
 

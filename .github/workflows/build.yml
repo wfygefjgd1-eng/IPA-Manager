@@ -46,18 +46,32 @@ jobs:
           }
           echo "::notice::Build 214 and 220 ancestry confirmed. Previous release $latest. Source $GITHUB_SHA"
 
+      - uses: actions/cache@v4
+        id: xcodegen-cache
+        with:
+          path: ${{ runner.temp }}/xcodegen
+          key: xcodegen-2.49.1-${{ runner.os }}-${{ runner.arch }}
+
       - name: Set up Xcode and XcodeGen
         run: |
           echo "Apple Silicon host $(uname -m)"
           test "$(uname -m)" = arm64
           xcodebuild -version
-          # 直接使用固定版本的通用二进制，避免每次构建都更新 Homebrew。
-          cd "$RUNNER_TEMP"
-          curl -fLsS --retry 3 -o xcodegen.zip https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
-          echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  xcodegen.zip" | shasum -a 256 -c -
-          unzip -q xcodegen.zip
+          # 直接使用固定版本的通用二进制并跨构建缓存，避免每次重新下载或更新 Homebrew。
+          if [[ ! -x "$RUNNER_TEMP/xcodegen/bin/xcodegen" ]]; then
+            cd "$RUNNER_TEMP"
+            curl -fLsS --retry 3 -o xcodegen.zip https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
+            echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  xcodegen.zip" | shasum -a 256 -c -
+            unzip -qo xcodegen.zip
+            rm -f xcodegen.zip
+          fi
           echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
-          xcodegen/bin/xcodegen --version
+          "$RUNNER_TEMP/xcodegen/bin/xcodegen" --version
+
+      - uses: actions/cache@v4
+        with:
+          path: build/SourcePackages
+          key: spm-${{ runner.os }}-${{ hashFiles('project.yml') }}
 
       - uses: actions/cache/restore@v4
         id: openssl
@@ -82,17 +96,28 @@ jobs:
           path: Vendor/openssl
           key: ${{ steps.openssl.outputs.cache-primary-key }}
 
-      - name: Generate Xcode project and check shared group
+      - name: Generate Xcode project, check shared group and start simulator boot
         run: |
           xcodegen generate
           for plist in IPAManager.entitlements Sources/ShareExtension/IPAManager{Share,Action}.entitlements; do
             /usr/libexec/PlistBuddy -c "Print :com.apple.security.application-groups:0" "$plist" | grep -Fx group.com.ipamanager.app
           done
+          simulator=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          print(next(d["udid"] for runtime, group in reversed(list(devices.items()))
+                     if ".iOS-" in runtime for d in group if d["name"].startswith("iPhone")))
+          ')
+          echo "TEST_DEVICE=$simulator" >> "$GITHUB_ENV"
+          # 与设备 Release 编译并行预启动模拟器，减少测试前冷启动等待。
+          xcrun simctl boot "$simulator" >/dev/null 2>&1 || true
 
       - name: Build unsigned device IPA
         run: |
           bash scripts/build-ios.sh -sdk iphoneos -destination 'generic/platform=iOS' \
-            -configuration Release -derivedDataPath build/device CODE_SIGNING_ALLOWED=NO build
+            -configuration Release -derivedDataPath build/device \
+            -clonedSourcePackagesDirPath build/SourcePackages \
+            CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO build
           mkdir -p build/artifacts build/staging/Payload
           cp -R "build/device/Build/Products/Release-iphoneos/IPA GaN.app" build/staging/Payload/
           (cd build/staging && zip -qr ../artifacts/IPA-GaN-unsigned.ipa Payload)
@@ -107,18 +132,12 @@ jobs:
         run: |
           export PATH="$(brew --prefix openssl@3)/bin:$PATH"
           python3 scripts/make-signing-fixtures.py build/artifacts/IPA-GaN-unsigned.ipa
-          simulator=$(xcrun simctl list devices available -j | python3 -c '
-          import json, sys
-          devices = json.load(sys.stdin)["devices"]
-          print(next(d["udid"] for runtime, group in reversed(list(devices.items()))
-                     if ".iOS-" in runtime for d in group if d["name"].startswith("iPhone")))
-          ')
-          echo "TEST_DEVICE=$simulator" >> "$GITHUB_ENV"
           # 等待模拟器系统服务就绪，避免 UI 测试在辅助功能服务启动前运行。
-          xcrun simctl bootstatus "$simulator" -b
-          bash scripts/build-ios.sh -destination "id=$simulator" -configuration Debug \
-            -derivedDataPath build/tests -parallel-testing-enabled NO \
-            -resultBundlePath "$RUNNER_TEMP/PackageTests" ONLY_ACTIVE_ARCH=YES test
+          xcrun simctl bootstatus "$TEST_DEVICE" -b
+          bash scripts/build-ios.sh -destination "id=$TEST_DEVICE" -configuration Debug \
+            -derivedDataPath build/tests -clonedSourcePackagesDirPath build/SourcePackages \
+            -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/PackageTests" \
+            ONLY_ACTIVE_ARCH=YES COMPILER_INDEX_STORE_ENABLE=NO test
 
       - name: Recheck navigation in dark mode with large text
         run: |
@@ -134,7 +153,8 @@ jobs:
           xcrun simctl ui "$TEST_DEVICE" appearance dark
           xcrun simctl ui "$TEST_DEVICE" content_size extra-extra-extra-large
           bash scripts/build-ios.sh -destination "id=$TEST_DEVICE" -configuration Debug \
-            -derivedDataPath build/tests -parallel-testing-enabled NO \
+            -derivedDataPath build/tests -clonedSourcePackagesDirPath build/SourcePackages \
+            -parallel-testing-enabled NO \
             -only-testing:"IPA GaN UI Tests/AppNavigationTests/testHomeTabsAndAbout" \
             -resultBundlePath "$RUNNER_TEMP/DarkTests" ONLY_ACTIVE_ARCH=YES test-without-building
 

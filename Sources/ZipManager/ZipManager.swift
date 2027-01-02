@@ -138,11 +138,11 @@ final class ZipManager {
         return ns.domain == NSCocoaErrorDomain && ns.code == CocoaError.Code.fileWriteOutOfSpace.rawValue
     }
 
-    /// 单次 Archive 打开完成全部条目级安全校验，并返回已校验的 Archive 与总解压体积。
-    /// 只读元数据及图标时共用一次完整的条目安全校验和同一个归档句柄。
-    func validatedArchive(at url: URL) throws -> Archive {
+    /// 单次 Archive 打开完成全部条目级安全校验，并返回已校验的 Archive。
+    /// 只读元数据及图标时可在同一次校验遍历中收集候选条目，避免重复遍历中央目录。
+    func validatedArchive(at url: URL, collect: (Entry) -> Void = { _ in }) throws -> Archive {
         try validateZipHeader(at: url)
-        return try validateAndGetArchive(at: url).0
+        return try validateAndGetArchive(at: url, collect: collect).0
     }
 
     /// 合并 zip-slip / symlink / 数量与体积上限检查，同时计算 totalBytes，

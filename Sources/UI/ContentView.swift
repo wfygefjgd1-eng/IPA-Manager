@@ -36,12 +36,7 @@ struct ContentView: View {
         // 交接时一消一现还会闪空一帧；合并后总百分比、计时、步骤指示器全程连续。
         .overlay(alignment: .center) {
             VStack(spacing: 8) {
-                if let display = pipelineDisplay {
-                    PipelineProgressCard(
-                        display: display,
-                        startedAt: appState.pipelineStartedAt
-                    )
-                }
+                PipelineOverlayHost(pipeline: appState.pipelineStore)
                 if let message = appState.toastMessage {
                     Text(message)
                         .font(.footnote)
@@ -52,10 +47,9 @@ struct ContentView: View {
                         .transition(.opacity.combined(with: .move(edge: .bottom)))
                 }
             }
+            .allowsHitTesting(false)
         }
         .animation(.easeInOut(duration: 0.25), value: appState.toastMessage)
-        .animation(.easeInOut(duration: 0.25), value: appState.importProgress)
-        .animation(.easeInOut(duration: 0.25), value: appState.autoPipelineStatus)
         .onChange(of: scenePhase) { phase in
             // 回前台兜底扫描的主触发点：iOS 27 实测不再回调 UIApplicationDelegate 的
             // applicationDidBecomeActive（冷启动有投递日志而回前台扫描无记录），而
@@ -75,13 +69,32 @@ struct ContentView: View {
             }
         }
     }
+}
+
+/// 独立订阅 PipelineOverlayStore 的胶囊浮层宿主：高频字节/签名进度只重算本小组件，
+/// 不再触发四个标签页及根 TabView 的整树重绘。
+private struct PipelineOverlayHost: View {
+    @ObservedObject var pipeline: PipelineOverlayStore
+
+    var body: some View {
+        Group {
+            if let display = pipelineDisplay {
+                PipelineProgressCard(
+                    display: display,
+                    startedAt: pipeline.pipelineStartedAt
+                )
+                .transition(.opacity.combined(with: .scale(scale: 0.96)))
+            }
+        }
+        .animation(.easeInOut(duration: 0.25), value: pipelineDisplay != nil)
+    }
 
     /// 把导入进度与自动流水线状态合成为一条龙弹窗显示模型。
     /// 整体百分比权重（PipelineOverallWeight）：导入 0–50%、签名 50–95%、
     /// 发起安装 95–100%——各阶段内部仍是真实进度（解压按字节、签名按 zsign 回报），
     /// 安装确认由系统弹窗接管，不纳入本百分比。
     private var pipelineDisplay: PipelineDisplay? {
-        if let p = appState.importProgress {
+        if let p = pipeline.importProgress {
             return PipelineDisplay(
                 title: p.fileName,
                 stage: .importing,
@@ -90,31 +103,31 @@ struct ContentView: View {
                 overall: p.progress * PipelineOverallWeight.importShare
             )
         }
-        guard let pipeline = appState.autoPipelineStatus else { return nil }
-        switch pipeline.stage {
+        guard let status = pipeline.autoPipelineStatus else { return nil }
+        switch status.stage {
         case .signing:
             return PipelineDisplay(
-                title: pipeline.appName,
+                title: status.appName,
                 stage: .signing,
-                phase: pipeline.phase,
-                detail: pipeline.detail,
+                phase: status.phase,
+                detail: status.detail,
                 overall: PipelineOverallWeight.signStart
-                    + (pipeline.progress ?? 0) * PipelineOverallWeight.signRange
+                    + (status.progress ?? 0) * PipelineOverallWeight.signRange
             )
         case .installLaunching:
             return PipelineDisplay(
-                title: pipeline.appName,
+                title: status.appName,
                 stage: .installLaunching,
-                phase: pipeline.phase,
-                detail: pipeline.detail,
+                phase: status.phase,
+                detail: status.detail,
                 overall: PipelineOverallWeight.installLaunch
             )
         case .installInitiated:
             return PipelineDisplay(
-                title: pipeline.appName,
+                title: status.appName,
                 stage: .installInitiated,
-                phase: pipeline.phase,
-                detail: pipeline.detail,
+                phase: status.phase,
+                detail: status.detail,
                 overall: 1.0
             )
         }

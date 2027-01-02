@@ -124,7 +124,7 @@ struct AppDetailView: View {
                 }
         }
         .sheet(isPresented: $showSignOptions) {
-            SignOptionsView(app: app) { cert, profile, installAfter in
+            SignOptionsView { cert, profile, installAfter in
                 startSigning(certificate: cert, profile: profile, installAfter: installAfter)
             }
         }
@@ -846,12 +846,17 @@ struct BundleIDEditorView: View {
 struct SignOptionsView: View {
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var appState: AppState
-    let app: AppInfo
     let onConfirm: (CertificateInfo, ProvisioningInfo, Bool) -> Void
 
     @State private var selectedCert: CertificateInfo?
     @State private var selectedProfile: ProvisioningInfo?
     @AppStorage("installAfterSigning") private var installAfterSigning = true
+
+    private var hasTeamMismatch: Bool {
+        guard let cert = selectedCert, let profile = selectedProfile,
+              !cert.teamID.isEmpty, !profile.teamID.isEmpty else { return false }
+        return cert.teamID != profile.teamID
+    }
 
     var body: some View {
         NavigationStack {
@@ -869,14 +874,20 @@ struct SignOptionsView: View {
                             .foregroundColor(.secondary)
                     } else {
                         ForEach(appState.certificates) { cert in
+                            let expired = cert.status == .expired
                             Button {
                                 selectedCert = cert
                             } label: {
                                 HStack {
-                                    VStack(alignment: .leading) {
-                                        Text(cert.name)
-                                            .foregroundColor(.primary)
-                                        Text("到期: \(cert.expireDateDescription)")
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        HStack(spacing: 6) {
+                                            Text(cert.name)
+                                                .foregroundColor(expired ? .secondary : .primary)
+                                            if expired {
+                                                expiredBadge
+                                            }
+                                        }
+                                        Text(subtitle(expiry: cert.expireDateDescription, teamID: cert.teamID, expired: expired))
                                             .font(.caption)
                                             .foregroundColor(.secondary)
                                     }
@@ -887,25 +898,32 @@ struct SignOptionsView: View {
                                     }
                                 }
                             }
+                            .disabled(expired)
                         }
                     }
                 }
 
-                Section("选择描述文件") {
+                Section {
                     if appState.profiles.isEmpty {
                         Text("还没有描述文件，请先在「设置 → 证书管理」导入描述文件或 ZIP 证书包")
                             .font(.subheadline)
                             .foregroundColor(.secondary)
                     } else {
                         ForEach(appState.profiles) { profile in
+                            let expired = profile.status == .expired
                             Button {
                                 selectedProfile = profile
                             } label: {
                                 HStack {
-                                    VStack(alignment: .leading) {
-                                        Text(profile.name)
-                                            .foregroundColor(.primary)
-                                        Text("到期: \(profile.expireDateDescription)")
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        HStack(spacing: 6) {
+                                            Text(profile.name)
+                                                .foregroundColor(expired ? .secondary : .primary)
+                                            if expired {
+                                                expiredBadge
+                                            }
+                                        }
+                                        Text(subtitle(expiry: profile.expireDateDescription, teamID: profile.teamID, expired: expired))
                                             .font(.caption)
                                             .foregroundColor(.secondary)
                                     }
@@ -916,7 +934,15 @@ struct SignOptionsView: View {
                                     }
                                 }
                             }
+                            .disabled(expired)
                         }
+                    }
+                } header: {
+                    Text("选择描述文件")
+                } footer: {
+                    if hasTeamMismatch, let cert = selectedCert, let profile = selectedProfile {
+                        Text("所选证书（Team \(cert.teamID)）与描述文件（Team \(profile.teamID)）不属于同一开发团队，请更换匹配的组合。")
+                            .foregroundColor(.red)
                     }
                 }
             }
@@ -950,9 +976,29 @@ struct SignOptionsView: View {
                             dismiss()
                         }
                     }
-                    .disabled(selectedCert == nil || selectedProfile == nil)
+                    .disabled(selectedCert == nil || selectedProfile == nil || hasTeamMismatch)
                 }
             }
         }
+    }
+
+    private var expiredBadge: some View {
+        Text("已过期")
+            .font(.caption2.weight(.semibold))
+            .foregroundColor(.red)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(Capsule().fill(Color.red.opacity(0.12)))
+    }
+
+    private func subtitle(expiry: String, teamID: String, expired: Bool) -> String {
+        var parts = ["到期: \(expiry)"]
+        if !teamID.isEmpty {
+            parts.append("Team: \(teamID)")
+        }
+        if expired {
+            parts.append("已过期，无法用于签名")
+        }
+        return parts.joined(separator: " · ")
     }
 }

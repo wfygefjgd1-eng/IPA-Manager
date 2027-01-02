@@ -25,6 +25,8 @@ struct DownloadsView: View {
     @State private var isSelecting = false
     /// 多选模式下已勾选的任务 id
     @State private var selectedIDs: Set<UUID> = []
+    /// 正在识别/补导入中的任务 id：防止用户连点同一行并发触发整包转换与重复导入
+    @State private var recognizingTaskIDs: Set<UUID> = []
 
     var body: some View {
         NavigationStack {
@@ -367,27 +369,18 @@ struct DownloadsView: View {
         }
     }
 
-    /// unrecognizedReason 的 zip 分支“解析成功且已触发补导入”时返回此标记，
-    /// 调用方据此跳过 alert（后续结果由补导入 completion 驱动），避免弹出“未出现”误导文案。
-    private static let zipRecognizedMarker = "__zip_recognized_trigger__"
-
-    /// 已 completed 但未匹配到已导入应用：先做主线程快速判断（文件缺失 / ZIP 魔数损坏），
-    /// 以及“自动导入其实已经成功”的复查；需要真实解压解析或补导入时放到后台执行，
-    /// 避免大文件解压阻塞主线程。
+    /// 已 completed 但未匹配到已导入应用：先做主线程快速判断（防重入 / 文件缺失 / 魔数损坏），
+    /// 以及“自动导入其实已经成功”的复查；对结构正常的 ZIP/IPA 直接经 handleDownloadedFile
+    /// 走中央目录轻量分类与单次补导入（免去探测阶段先整包解压一遍、补导入再整包解压一遍的双倍 IO，
+    /// 并通过 onSettled 覆盖证书包结算，无需 4 秒硬编码兜底误报错误弹窗）。
     private func recognizeUnmatchedTask(_ task: DownloadTask) {
-        // 自动导入进行中直接提示稍候：此刻 matchedApp 必然未命中（导入未入库），
-        // 旧实现会再触发一次完整导入（同一 zip 双份入库、后续自动签名重复执行），
-        // 且 4 秒兜底先到弹"导入可能失败"的误导 alert。
-        if appState.importProgress != nil {
-            Logger.info("下载文件识别跳过：自动导入进行中: \(task.fileName)")
+        if appState.isImporting || recognizingTaskIDs.contains(task.id) {
+            Logger.info("下载文件识别跳过：导入进行中: \(task.fileName)")
             unrecognizedMessage = "该文件正在自动导入中，请等导入完成（首页进度卡消失）后再点击。"
             showUnrecognizedAlert = true
             return
         }
         // 主线程优先复查 @Published importedApps：自动导入可能在下载完成时就已入库成功
-        // （如 zip 内嵌 ipa，诊断日志里的"自动解析成功: xxx.ipa"），此时 matchedApp 直接命中。
-        // 零延迟直接打开签名详情页——与列表点击已匹配任务行为一致，绝不再重复解析/导入，
-        // 也绝不给用户弹任何 alert。
         if let app = matchedApp(for: task) {
             Logger.info("下载文件已识别（自动导入已完成），零延迟打开签名页: \(app.name)")
             rememberResolvedTask(task: task, app: app)
@@ -397,26 +390,47 @@ struct DownloadsView: View {
 
         let path = task.destinationPath
         let exists = !path.isEmpty && FileManager.default.fileExists(atPath: path)
-        let isZip = (path as NSString).pathExtension.lowercased() == "zip"
+        let ext = (path as NSString).pathExtension.lowercased()
+        let isArchive = (ext == "zip" || ext == "ipa")
 
-        // 快速失败：文件不存在，或 ZIP 连魔数都不对（截断文件 / HTML 错误页）——无需解析
-        if !exists || (isZip && isCorruptedArchive(at: path)) {
+        // 快速失败：文件不存在、非 zip/ipa 格式，或连 PK 魔数都不对（截断文件 / HTML 错误页）
+        if !exists || !isArchive || isCorruptedArchive(at: path) {
             unrecognizedMessage = unrecognizedReason(for: task)
             showUnrecognizedAlert = true
             return
         }
 
-        // 魔数正常但仍未匹配：后台实际解析 / 补导入一次拿到真实结果，保持界面流畅。
-        // unrecognizedReason 返回 zipRecognizedMarker 表示“已识别并触发补导入”，
-        // 此时不走 alert，后续结果由补导入 completion 驱动（成功打开签名页 / 失败弹原因）。
-        DispatchQueue.global(qos: .userInitiated).async {
-            let reason = self.unrecognizedReason(for: task)
-            DispatchQueue.main.async {
-                guard reason != Self.zipRecognizedMarker else { return }
-                self.unrecognizedMessage = reason
-                self.showUnrecognizedAlert = true
+        // 魔数正常的 ZIP / IPA：直接交由 handleDownloadedFile 单次分类与补导入
+        recognizingTaskIDs.insert(task.id)
+        let url = URL(fileURLWithPath: path)
+        appState.handleDownloadedFile(
+            at: url,
+            completion: { result in
+                DispatchQueue.main.async {
+                    self.recognizingTaskIDs.remove(task.id)
+                    switch result {
+                    case .success(let app):
+                        Logger.info("下载文件补导入成功，零延迟打开签名页: \(app.name)")
+                        self.rememberResolvedTask(task: task, app: app)
+                        self.openSigning(for: app)
+                    case .failure(let error):
+                        let reason = ext == "zip"
+                            ? self.zipParseFailureReason(task: task, detail: error.localizedDescription)
+                            : "自动导入失败：\(error.localizedDescription)"
+                        if ext != "zip" {
+                            Logger.error("无法识别下载文件: \(task.fileName) - \(reason)")
+                        }
+                        self.unrecognizedMessage = reason
+                        self.showUnrecognizedAlert = true
+                    }
+                }
+            },
+            onSettled: { _ in
+                DispatchQueue.main.async {
+                    self.recognizingTaskIDs.remove(task.id)
+                }
             }
-        }
+        )
     }
 
     /// 识别/导入成功后的统一出口：零延迟直接打开签名详情页（AppDetailView 经
@@ -426,8 +440,7 @@ struct DownloadsView: View {
         selectedApp = app
     }
 
-    /// 已 completed 但未匹配到已导入应用时，给出具体导入失败原因而非笼统的“无法识别”。
-    /// 所有路径都会把具体原因写入 Logger（供设置中“收集全部错误并导出”的诊断报告使用）。
+    /// 已 completed 但文件缺失、魔数损坏或格式不支持时，给出具体中文原因并写入 Logger。
     private func unrecognizedReason(for task: DownloadTask) -> String {
         let path = task.destinationPath
         let exists = !path.isEmpty && FileManager.default.fileExists(atPath: path)
@@ -439,82 +452,12 @@ struct DownloadsView: View {
         }
 
         switch (path as NSString).pathExtension.lowercased() {
-        case "zip":
-            if isCorruptedArchive(at: path) {
-                let reason = "文件损坏或网络异常导致下载不完整，请删除后重新下载"
-                Logger.error("无法识别下载文件: \(task.fileName) - \(reason)")
-                return reason
-            }
-            // 文件头（PK 魔数）正常但自动导入仍失败/未完成：后台实际解析一次
-            // （调用方已确保本函数在后台队列执行，解析含解压，不阻塞主线程）。
-            // 解析成功说明 zip 内含 .app 或内嵌 .ipa（IPAParser 已支持 zip 内嵌 .ipa）。
-            // 此时绝不把“若未出现请删除任务后重新下载”的误导文案丢给用户，而是让用户能立刻去签名：
-            //   1) 回主线程先查 importedApps——自动导入可能其实已经成功，matchedApp 直接命中，
-            //      零延迟直接打开签名详情页，不弹任何 alert；
-            //   2) 未命中则主动补一次完整导入（handleDownloadedFile，幂等：内嵌 ipa 复制到
-            //      Documents/IPA 后走 importFile，importFile 按 bundleID 去重替换），
-            //      导入结果经 completion 回到主线程：成功→零延迟打开签名详情页（无 alert），
-            //      失败→弹 zipParseFailureReason 给出的具体中文原因。
-            // 兜底：handleDownloadedFile 对“证书包 zip”不会回调 completion（证书导入无 completion），
-            // 该分支几秒内无结果时再查一次 importedApps，仍未命中才弹通用提示，避免用户无任何反馈。
-            do {
-                // parseAppInfo（而非 parse）：解析后自动清理解压目录——本调用只做
-                // "zip 能否解析出应用"的探测，返回值整体丢弃，用后即清不留 GB 级副本
-                _ = try IPAParser().parseAppInfo(fileURL: URL(fileURLWithPath: path))
-                DispatchQueue.main.async {
-                    if let app = self.matchedApp(for: task) {
-                        Logger.info("zip 已自动导入成功，零延迟打开签名页: \(app.name)")
-                        self.rememberResolvedTask(task: task, app: app)
-                        self.openSigning(for: app)
-                        return
-                    }
-                    Logger.info("zip 可解析但未匹配到已导入应用，主动补导入: \(task.fileName)")
-                    var finished = false
-                    let url = URL(fileURLWithPath: path)
-                    self.appState.handleDownloadedFile(at: url) { result in
-                        DispatchQueue.main.async {
-                            guard !finished else { return }
-                            finished = true
-                            switch result {
-                            case .success(let app):
-                                Logger.info("zip 补导入成功，零延迟打开签名页: \(app.name)")
-                                // 回填 bundleID：后续 matchedApp 可精确匹配，不依赖名称
-                                self.rememberResolvedTask(task: task, app: app)
-                                self.openSigning(for: app)
-                            case .failure(let error):
-                                let reason = self.zipParseFailureReason(task: task, detail: error.localizedDescription)
-                                self.unrecognizedMessage = reason
-                                self.showUnrecognizedAlert = true
-                            }
-                        }
-                    }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 4.0) {
-                        // 兜底不占用 finished：4 秒时导入大概率还在串行队列排队/执行，
-                        // 旧实现此时置 finished = true 会吞掉真正的导入 completion——
-                        // 几十秒后导入成功了却不再打开签名页。改为：命中已入库应用
-                        // 就打开；未命中且 completion 尚未回来才提示，且保留 completion
-                        // 稍后回来说明真实结果（成功打开签名页 / 失败弹具体原因）。
-                        if let app = self.matchedApp(for: task) {
-                            self.rememberResolvedTask(task: task, app: app)
-                            self.openSigning(for: app)
-                        } else if !finished {
-                            let reason = "压缩包内包含应用（.app 或 .ipa），已重新尝试导入。若仍失败，请查看下方具体原因。"
-                            Logger.error("无法识别下载文件: \(task.fileName) - \(reason)")
-                            self.unrecognizedMessage = reason
-                            self.showUnrecognizedAlert = true
-                        }
-                    }
-                }
-                return Self.zipRecognizedMarker
-            } catch {
-                return zipParseFailureReason(task: task, detail: error.localizedDescription)
-            }
-        case "ipa":
-            let reason = "自动导入失败：IPA 解析未生成应用记录，文件可能损坏或不是有效的 IPA 包，可重新下载验证。"
+        case "zip", "ipa":
+            let reason = "文件损坏或网络异常导致下载不完整，请删除后重新下载"
             Logger.error("无法识别下载文件: \(task.fileName) - \(reason)")
             return reason
         default:
-            let reason = "自动导入失败：无法将“\(task.fileName)”识别为可签名应用（文件已存在但解析失败）。"
+            let reason = "自动导入失败：无法将“\(task.fileName)”识别为可签名应用（文件已存在但不是支持的 .ipa / .zip 格式）。"
             Logger.error("无法识别下载文件: \(task.fileName) - \(reason)")
             return reason
         }

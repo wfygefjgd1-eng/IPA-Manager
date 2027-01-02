@@ -56,7 +56,18 @@ def verify(path):
     build = re.search(r'CURRENT_PROJECT_VERSION: "(\d+)"', project)[1]
     if os.getenv("GITHUB_REF_TYPE") == "tag":
         require(os.environ["GITHUB_REF_NAME"] == f"v{version}", "Tag and IPA version differ")
+        notes = Path("RELEASE_NOTES.md").read_text(encoding="utf-8").lstrip()
+        require(notes.startswith(f"## IPA GaN {version}\n") or notes.startswith(f"## IPA GaN {version}\r\n"),
+                f"RELEASE_NOTES.md does not start with ## IPA GaN {version}")
     require(version.endswith(f".{build}"), "Build and marketing versions differ")
+
+    for ent_path in ("IPAManager.entitlements",
+                     "Sources/ShareExtension/IPAManagerShare.entitlements",
+                     "Sources/ShareExtension/IPAManagerAction.entitlements"):
+        ent_file = Path(ent_path)
+        if ent_file.exists():
+            groups = plistlib.loads(ent_file.read_bytes()).get("com.apple.security.application-groups", [])
+            require("group.com.ipamanager.app" in groups, f"Missing shared App Group in {ent_path}")
 
     catalog = Path("Sources/Assets.xcassets")
     check_png((catalog / "AppIcon.appiconset/AppIcon.png").read_bytes(), 1024, require_rgb=True)
@@ -98,12 +109,17 @@ def verify(path):
                 app + "Assets.car" in names, "App icon missing")
         check_png(archive.read(app + "AppIcon60x60@2x.png"), 120)
         require("audio" in info["UIBackgroundModes"], "Background install mode missing")
+        require(bool(info.get("NSLocalNetworkUsageDescription")), "Local network usage description missing")
+        ats = info.get("NSAppTransportSecurity", {})
+        require(ats.get("NSAllowsArbitraryLoads") is False and ats.get("NSAllowsLocalNetworking") is True,
+                "ATS local networking hardening changed")
         require(info["UIFileSharingEnabled"] and not info["LSSupportsOpeningDocumentsInPlace"] and
                 not info["UISupportsDocumentBrowser"], "Document handoff changed")
         require(any("ipamanager" in item["CFBundleURLSchemes"] for item in info["CFBundleURLTypes"]),
                 "Import URL scheme missing")
         types = {t for item in info["CFBundleDocumentTypes"] for t in item["LSItemContentTypes"]}
-        require({"com.ipamanager.ipa", "public.zip-archive", "public.data"} <= types, "Document types missing")
+        require({"com.apple.itunes.ipa", "com.ipamanager.ipa", "public.zip-archive", "public.data"} <= types,
+                "Document types missing")
         extensions = {ext for item in info["UTImportedTypeDeclarations"]
                       for ext in item["UTTypeTagSpecification"]["public.filename-extension"]}
         require({"ipa", "p12", "pfx", "mobileprovision"} <= extensions, "File registrations missing")

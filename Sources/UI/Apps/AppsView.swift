@@ -61,7 +61,11 @@ struct AppsView: View {
                     // 新 UUID）：及时剪掉已失效的 id，否则勾选计数虚报、"删除选中"
                     // 匹配不到任何条目静默失效、全选/反选判定错乱
                     .onChange(of: appState.installedApps) { apps in
-                        selectedIDs.formIntersection(Set(apps.map(\.id)))
+                        if apps.isEmpty && isSelecting {
+                            exitSelection()
+                        } else {
+                            selectedIDs.formIntersection(Set(apps.map(\.id)))
+                        }
                     }
                     .safeAreaInset(edge: .bottom, spacing: 0) {
                         floatingActionBar
@@ -123,7 +127,7 @@ struct AppsView: View {
 
     /// 是否已全选当前列表（用于"全选 / 取消全选"切换）
     private var allSelected: Bool {
-        !appState.installedApps.isEmpty && selectedIDs.count == appState.installedApps.count
+        !appState.installedApps.isEmpty && selectedCount == appState.installedApps.count
     }
 
     /// 全选 / 取消全选：已全选时清空勾选，否则选中全部应用

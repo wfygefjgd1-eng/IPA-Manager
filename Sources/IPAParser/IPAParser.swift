@@ -204,15 +204,21 @@ final class IPAParser {
         return (info, package.rootURL)
     }
 
+    /// 顶层应用 Info.plist 的路径优先级：0 = Payload/*.app，1 = Archive/Products/Applications/*.app，2 = *.app。
+    /// 嵌套应用（如 Payload/Main.app/PlugIns/Embedded.app）不命中任何一级，返回 nil。
+    private static func mainPlistRank(for path: String) -> Int? {
+        guard path.hasSuffix("/Info.plist"), !path.hasPrefix("/") else { return nil }
+        let parts = path.components(separatedBy: "/")
+        guard parts.count >= 2, parts[parts.count - 2].lowercased().hasSuffix(".app") else { return nil }
+        let parent = parts.dropLast(2).joined(separator: "/")
+        return ["Payload", "Archive/Products/Applications", ""].firstIndex(of: parent)
+    }
+
     /// 优先级与 findAppBundle 一致。只接受顶层应用，不把嵌套应用当成主程序。
     func mainPlist(in archive: Archive) throws -> (entry: Entry, plist: [String: Any]) {
         var best: (entry: Entry, rank: Int)?
-        for entry in archive where entry.type == .file && entry.path.hasSuffix("/Info.plist") {
-            let parts = entry.path.components(separatedBy: "/")
-            guard parts.count >= 2, parts[parts.count - 2].lowercased().hasSuffix(".app"),
-                  !entry.path.hasPrefix("/") else { continue }
-            let parent = parts.dropLast(2).joined(separator: "/")
-            guard let rank = ["Payload", "Archive/Products/Applications", ""].firstIndex(of: parent),
+        for entry in archive where entry.type == .file {
+            guard let rank = Self.mainPlistRank(for: entry.path),
                   rank < (best?.rank ?? Int.max) else { continue }
             best = (entry, rank)
             if rank == 0 { break }
@@ -258,11 +264,19 @@ final class IPAParser {
         )
     }
 
-    /// 只解出选中的图标，复用已预取的大小和一次解析得到的 Info.plist。
+    /// 只解出选中的图标，在同一次中央目录安全校验中顺带定位主 Info.plist，
+    /// 随后单趟扫描匹配图标候选与兜底图标（大包免去按候选数重复遍历中央目录）。
     /// 调用方负责在持久化图标后清理 workDir。特殊归档仍可回退整包解析。
     func lightweightParsedAppInfo(from ipaURL: URL, fileSize: Int64? = nil) -> (info: AppInfo, workDir: URL)? {
-        guard let archive = try? zipManager.validatedArchive(at: ipaURL),
-              let (plistEntry, plist) = try? mainPlist(in: archive) else { return nil }
+        var bestPlist: (entry: Entry, rank: Int)?
+        guard let archive = try? zipManager.validatedArchive(at: ipaURL, collect: { entry in
+            guard entry.type == .file,
+                  let rank = Self.mainPlistRank(for: entry.path),
+                  rank < (bestPlist?.rank ?? Int.max) else { return }
+            bestPlist = (entry, rank)
+        }),
+        let plistEntry = bestPlist?.entry,
+        let plist = try? Self.readPlist(plistEntry, in: archive) else { return nil }
         var info = infoParser.appInfo(from: plist)
         info.path = ipaURL.path
         info.size = fileSize ?? AppFileManager.shared.fileSize(at: ipaURL)
@@ -283,19 +297,39 @@ final class IPAParser {
         return (info, workDir)
     }
 
-    /// 中央目录图标条目匹配（与 InfoPlistParser.searchIcon / fallbackIcon 同口径）：
-    /// 先按 Info.plist 候选名前缀匹配 .app 根目录的位图（高分屏降序、同档名长者
-    /// 优先，逐候选返回首个命中者），全部落空再按"名称含 icon"启发式扫描。
+    /// 中央目录图标条目单趟匹配（与 InfoPlistParser.searchIcon / fallbackIcon 同口径）：
+    /// 单次遍历收集 .app 根目录位图并同步计算启发式兜底最佳条目，再对根目录位图集合
+    /// 按候选前缀匹配（高分屏降序、同档名长者优先），避免对上万条目的大包按候选数重复扫盘。
     private static func lightweightIconEntry(in archive: Archive, appDir: String, plist: [String: Any]) -> Entry? {
         let allowed = Set(["png", "jpg", "jpeg"])
         let prefix = appDir + "/"
-        // .app 根目录内的位图条目（候选匹配只认根目录，与整包路径的
-        // contentsOfDirectory(appURL) 非递归口径一致）
-        let isRootBitmapEntry = { (entry: Entry) -> Bool in
-            guard entry.type == .file, entry.path.hasPrefix(prefix) else { return false }
+        var rootBitmaps: [(entry: Entry, lowerFileName: String)] = []
+        var bestFallbackScore = -1
+        var bestFallbackEntry: Entry?
+
+        for entry in archive {
+            guard entry.type == .file, entry.path.hasPrefix(prefix) else { continue }
             let relative = String(entry.path.dropFirst(prefix.count))
-            guard !relative.contains("/") else { return false }
-            return allowed.contains((relative as NSString).pathExtension.lowercased())
+            let ext = (relative as NSString).pathExtension.lowercased()
+            guard allowed.contains(ext) else { continue }
+            if !relative.contains("/") {
+                rootBitmaps.append((entry, relative.lowercased()))
+            }
+            let lowerRelative = relative.lowercased()
+            if lowerRelative.contains("icon") {
+                var score = 0
+                if lowerRelative.hasPrefix("appicon") || lowerRelative.hasPrefix("icon") { score += 100 }
+                score += 10
+                score += InfoPlistParser.scaleRank(lowerRelative) * 10
+                let depth = relative.components(separatedBy: "/").count - 1
+                score += max(0, 10 - depth)
+                let size = Int(min(entry.uncompressedSize, UInt64(Int.max)))
+                score += size > 0 ? min(size / 10_000, 100) : 0
+                if score > bestFallbackScore {
+                    bestFallbackScore = score
+                    bestFallbackEntry = entry
+                }
+            }
         }
 
         for candidate in InfoPlistParser.iconCandidates(from: plist) {
@@ -308,44 +342,18 @@ final class IPAParser {
             var best: Entry?
             var bestRank = 0
             var bestNameLength = 0
-            for entry in archive where isRootBitmapEntry(entry) {
-                let fileName = (entry.path as NSString).lastPathComponent.lowercased()
-                guard fileName.hasPrefix(base) else { continue }
-                let rank = InfoPlistParser.scaleRank(fileName)
-                if best == nil || rank > bestRank || (rank == bestRank && fileName.count > bestNameLength) {
-                    best = entry
+            for item in rootBitmaps where item.lowerFileName.hasPrefix(base) {
+                let rank = InfoPlistParser.scaleRank(item.lowerFileName)
+                if best == nil || rank > bestRank || (rank == bestRank && item.lowerFileName.count > bestNameLength) {
+                    best = item.entry
                     bestRank = rank
-                    bestNameLength = fileName.count
+                    bestNameLength = item.lowerFileName.count
                 }
             }
             if let best { return best }
         }
 
-        // 兜底：appDir 内名称含 icon 的位图（整包路径的 fallbackIcon 递归扫描
-        // .app 全部层级；中央目录等价实现按相对路径深度评分，根目录 = 0 层）
-        var bestScore = -1
-        var bestEntry: Entry?
-        for entry in archive {
-            guard entry.type == .file, entry.path.hasPrefix(prefix) else { continue }
-            let relative = String(entry.path.dropFirst(prefix.count))
-            let fileName = relative.lowercased()
-            guard allowed.contains((relative as NSString).pathExtension.lowercased()),
-                  fileName.contains("icon") else { continue }
-            var score = 0
-            if fileName.hasPrefix("appicon") || fileName.hasPrefix("icon") { score += 100 }
-            if fileName.contains("icon") { score += 10 }
-            score += InfoPlistParser.scaleRank(fileName) * 10
-            // 路径越浅越可能是主图标（.app 根目录 > 子目录）
-            let depth = relative.components(separatedBy: "/").count - 1
-            score += max(0, 10 - depth)
-            let size = Int(min(entry.uncompressedSize, UInt64(Int.max)))
-            score += size > 0 ? min(size / 10_000, 100) : 0
-            if score > bestScore {
-                bestScore = score
-                bestEntry = entry
-            }
-        }
-        return bestEntry
+        return bestFallbackEntry
     }
 
     func convertToIPAIfNeeded(fileURL: URL, progress: ((Double) -> Void)? = nil) throws -> URL {

@@ -39,6 +39,11 @@ struct AppIconView: View {
         return c
     }()
 
+    /// 失败路径记忆：损坏或缺失的图标文件不进入 NSCache，若无负缓存则每次 body 重算
+    /// 都会在主线程触发 CGImageSource 打开失败。键内含 mtime，文件被有效覆盖后自动换新键失效。
+    private static let failedLock = NSLock()
+    private static var failedKeys: Set<String> = []
+
     /// 用 ImageIO 降采样加载：图标常为 512~1024px，按目标渲染尺寸解码小图，
     /// 避免在内存中保留全分辨率位图。解码失败回退 nil（调用方显示占位图）。
     /// scale 由调用方从 SwiftUI 环境（\.displayScale）注入，0 时按 2.0 兜底
@@ -48,13 +53,26 @@ struct AppIconView: View {
         // → 强制重新解码，避免 NSCache 一直命中旧图（NSCache 不感知文件内容变化）。
         let mtime = Self.modificationTime(of: path)
         let effectiveScale = scale > 0 ? scale : 2.0
-        let cacheKey = NSString(string: "\(path)#\(Int(targetSize * effectiveScale))#\(mtime)")
+        let rawKey = "\(path)#\(Int(targetSize * effectiveScale))#\(mtime)"
+        let cacheKey = NSString(string: rawKey)
         if let cached = cache.object(forKey: cacheKey) {
             return cached
         }
+        failedLock.lock()
+        let knownBad = failedKeys.contains(rawKey)
+        failedLock.unlock()
+        if knownBad { return nil }
+
+        func rememberFailure() -> UIImage? {
+            failedLock.lock()
+            if failedKeys.count >= 256 { failedKeys.removeAll(keepingCapacity: true) }
+            failedKeys.insert(rawKey)
+            failedLock.unlock()
+            return nil
+        }
 
         guard let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil) else {
-            return nil
+            return rememberFailure()
         }
         // 目标像素尺寸 = pt * scale：配合 .resizable() 已经足够清晰。
         // 旧实现再 *2 过采样（详情页 80pt@3x → 480px 位图），缓存 cost 直接翻倍，
@@ -66,9 +84,10 @@ struct AppIconView: View {
             kCGImageSourceThumbnailMaxPixelSize: max(pixelSize, 64)
         ]
         guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
-            return nil
+            return rememberFailure()
         }
-        let image = UIImage(cgImage: cgImage)
+        let rawImage = UIImage(cgImage: cgImage)
+        let image = rawImage.preparingForDisplay() ?? rawImage
         let cost = cgImage.bytesPerRow * cgImage.height
         cache.setObject(image, forKey: cacheKey, cost: cost > 0 ? cost : Int(targetSize * targetSize * 4))
         return image
